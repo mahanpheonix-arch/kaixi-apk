@@ -44,6 +44,7 @@ document.querySelectorAll('.ni').forEach((b) => {
     if (b.dataset.tab === 'skills') loadSkills();
     if (b.dataset.tab === 'providers') loadProviders();
     if (b.dataset.tab === 'tasks') loadTasks();
+    if (b.dataset.tab === 'workspace' && window.KaixiWS) KaixiWS.load();
   });
 });
 
@@ -71,7 +72,15 @@ function toolCardHtml(content) {
     <div class="tcr">${esc(body)}</div>
   </div>`;
 }
+/* «[پیوست: نام]» داخل متن ذخیره‌شده → چیپ کلیک‌خور */
+function splitAttachTags(content) {
+  const names = [];
+  const text = String(content || '').replace(/\[پیوست:\s*([^\]]+)\]/g, (_, n) => { names.push(n.trim()); return ''; }).trim();
+  return { text, names };
+}
 function renderMsg(role, content) {
+  let attNames = [];
+  if (role === 'user') { const sp = splitAttachTags(content); content = sp.text; attNames = sp.names; }
   const d = document.createElement('div');
   d.className = 'msg ' + (role === 'user' ? 'out' : 'in');
   const bub = document.createElement('div');
@@ -87,6 +96,10 @@ function renderMsg(role, content) {
   ts.textContent = nowTime() + (role === 'user' ? ' ✓✓' : '');
   d.appendChild(ts);
   messagesEl.appendChild(d);
+  if (attNames.length) {
+    if (window.KaixiAgent) KaixiAgent.decorate(d, attNames);
+    else d.dataset.att = JSON.stringify(attNames); /* agent.js هنگام بارگذاری چیپ‌ها را می‌سازد */
+  }
   messagesEl.scrollTop = messagesEl.scrollHeight;
   return d;
 }
@@ -106,10 +119,11 @@ document.getElementById('btn-image').addEventListener('click', () => {
 document.getElementById('chat-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = chatInput.value.trim();
-  if (!text || busy) return;
+  const hasAtt = !!(window.KaixiAgent && KaixiAgent.hasPending());
+  if ((!text && !hasAtt) || busy) return;
   chatInput.value = '';
 
-  if (imageMode) {
+  if (imageMode && text) {
     renderMsg('user', '🖼 ' + text);
     const holder = renderMsg('bot', 'در حال ساخت تصویر… (تا ۴۵ ثانیه)');
     setBusy(true);
@@ -125,15 +139,22 @@ document.getElementById('chat-form').addEventListener('submit', async (e) => {
     return;
   }
 
-  renderMsg('user', text);
+  const userEl = renderMsg('user', text || '📎');
   const holder = renderMsg('bot', '…');
   setBusy(true);
   try {
-    const r = await call('chat', 'POST', { text });
-    const reply = r.reply || JSON.stringify(r);
-    const b = holder.querySelector('.bub');
-    if (/^✅\s*نتیجهٔ ابزار/.test(reply)) { b.style.padding = '0'; b.style.background = 'none'; b.style.border = '0'; b.style.boxShadow = 'none'; b.innerHTML = toolCardHtml(reply); }
-    else b.textContent = reply;
+    if (window.KaixiAgent) {
+      /* حلقهٔ ایجنتی: action=agent (+ agent_step برای ابزارهای گوشی) */
+      const pendingNames = [...document.querySelectorAll('#att-chips .an')].map((x) => x.textContent);
+      if (pendingNames.length) KaixiAgent.decorate(userEl, pendingNames);
+      await KaixiAgent.send(text, holder);
+    } else {
+      const r = await call('chat', 'POST', { text });
+      const reply = r.reply || JSON.stringify(r);
+      const b = holder.querySelector('.bub');
+      if (/^✅\s*نتیجهٔ ابزار/.test(reply)) { b.style.padding = '0'; b.style.background = 'none'; b.style.border = '0'; b.style.boxShadow = 'none'; b.innerHTML = toolCardHtml(reply); }
+      else b.textContent = reply;
+    }
     messagesEl.scrollTop = messagesEl.scrollHeight;
   } catch (err) {
     const b = holder.querySelector('.bub'); b.classList.add('err'); b.textContent = errMsg(err);
@@ -176,7 +197,7 @@ histBtn.addEventListener('pointerup', async () => {
   clearTimeout(histTimer);
   if (histBtn.dataset.armed === '1') {
     histBtn.dataset.armed = '';
-    try { await call('reset', 'POST', {}); [...messagesEl.querySelectorAll('.msg')].forEach((x) => x.remove()); renderMsg('bot', 'چت پاک شد ✓'); toast('چت پاک شد', 'ok'); }
+    try { await call('reset', 'POST', {}); if (window.KaixiAgent) KaixiAgent.resetSession(); [...messagesEl.querySelectorAll('.msg')].forEach((x) => x.remove()); renderMsg('bot', 'چت پاک شد ✓'); toast('چت پاک شد', 'ok'); }
     catch (e) { toast(errMsg(e), 'error'); }
     return;
   }
@@ -381,7 +402,7 @@ function renderProviders() {
     row.innerHTML = `
       <div class="drag" title="بکشید"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="6" r="1.2" fill="currentColor"/><circle cx="15" cy="6" r="1.2" fill="currentColor"/><circle cx="9" cy="12" r="1.2" fill="currentColor"/><circle cx="15" cy="12" r="1.2" fill="currentColor"/><circle cx="9" cy="18" r="1.2" fill="currentColor"/><circle cx="15" cy="18" r="1.2" fill="currentColor"/></svg></div>
       <div class="prio${i === 0 ? ' first' : ''}">${fa(i + 1)}</div>
-      <div class="pt"><b><span class="dot ${on ? 'g' : 'r'}"></span>${esc(p.name)}</b><span class="mchip" dir="ltr">${esc(p.model || '—')}</span></div>
+      <div class="pt"><b><span class="dot ${on ? 'g' : 'r'}"></span>${esc(p.name)}${p.vision ? ' 👁' : ''}</b><span class="mchip" dir="ltr">${esc(p.model || '—')}</span></div>
       <button type="button" class="test"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5v14l12-7z"/></svg> تست</button>`;
     row.querySelector('.test').addEventListener('click', (e) => { e.stopPropagation(); testProv(row.querySelector('.test'), p); });
     row.querySelector('.pt').addEventListener('click', () => fillProv(p));
@@ -454,6 +475,8 @@ window.addEventListener('pointerup', async () => {
 });
 /* فرم */
 const provForm = document.getElementById('prov-form');
+const provVision = document.getElementById('prov-vision');
+provVision.addEventListener('click', () => provVision.classList.toggle('on'));
 function fillProv(p) {
   document.getElementById('prov-id-holder') || (() => { const h = document.createElement('input'); h.type = 'hidden'; h.id = 'prov-id-holder'; provForm.appendChild(h); })();
   document.getElementById('prov-id-holder').value = p.id;
@@ -461,12 +484,14 @@ function fillProv(p) {
   document.getElementById('prov-base').value = p.base_url || '';
   document.getElementById('prov-key').value = p.api_key || '';
   document.getElementById('prov-model').value = p.model || '';
+  provVision.classList.toggle('on', !!p.vision);
   document.getElementById('prov-submit-t').textContent = 'ذخیرهٔ تغییرات';
   document.getElementById('prov-editrow').hidden = false;
   provForm.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 function provResetForm() {
   provForm.reset();
+  provVision.classList.remove('on');
   const h = document.getElementById('prov-id-holder');
   if (h) h.value = '';
   document.getElementById('prov-submit-t').textContent = 'افزودن provider';
@@ -490,6 +515,7 @@ provForm.addEventListener('submit', async (e) => {
     base_url: document.getElementById('prov-base').value.trim(),
     api_key: document.getElementById('prov-key').value.trim(),
     model: document.getElementById('prov-model').value.trim(),
+    vision: provVision.classList.contains('on'),
   };
   if (!body.name || !body.base_url || !body.model) { toast('نام، base_url و مدل لازم است', 'error'); return; }
   try {
@@ -544,7 +570,12 @@ function renderTasks() {
       catch (e) { toast(errMsg(e), 'error'); }
     });
     d.querySelector('.schip').addEventListener('click', async () => {
-      try { await call('tasks', 'POST', { op: 'run', id: t.id }); toast('✅ اجرا شد', 'ok'); loadTasks(); }
+      try {
+        const r = await call('tasks', 'POST', { op: 'run', id: t.id });
+        toast('✅ اجرا شد', 'ok');
+        if (window.KaixiAgent) KaixiAgent.notify('⏰ ' + t.name, String(r.output || '').slice(0, 160));
+        loadTasks();
+      }
       catch (e) { toast(errMsg(e), 'error'); }
     });
     const [btnEdit, btnDel] = d.querySelectorAll('.ia');

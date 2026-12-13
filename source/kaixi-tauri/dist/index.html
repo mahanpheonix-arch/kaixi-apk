@@ -31,7 +31,11 @@
     <span>یادآور ساعت ۹ بذار</span>
     <span>یه تصویر بساز</span>
   </div>
+  <div class="attchips" id="att-chips" hidden></div>
   <form class="inp" id="chat-form" autocomplete="off">
+    <button type="button" class="ib" id="btn-attach" title="پیوست فایل (نگه دار: دوربین)">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 7l-6.5 6.5a1.5 1.5 0 0 0 3 3L18 10a3 3 0 0 0-6-6l-6.5 6.5a4.5 4.5 0 0 0 9 9L21 13"/></svg>
+    </button>
     <button type="button" class="imgt" id="btn-image" title="حالت تصویر">
       <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-9 9"/></svg>
     </button>
@@ -70,6 +74,29 @@
     </div>
     <div class="sect">ابزارهای در دسترس</div>
     <div class="list" id="tools-list"></div>
+    <div class="sect">دسترسی گوشی</div>
+    <div class="devgrid">
+      <button type="button" class="card devc" id="dev-contacts">
+        <div class="ric" style="--c:#3B82F6"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="7" r="4"/><path d="M3 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 3.13a4 4 0 0 1 0 7.75M21 21v-2a4 4 0 0 0-3-3.85"/></svg></div>
+        <b>مخاطبین</b><span>جستجو ←</span>
+      </button>
+      <button type="button" class="card devc" id="dev-location">
+        <div class="ric" style="--c:#10B981"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="11" r="3"/><path d="M17.66 16.66 13.41 20.9a2 2 0 0 1-2.83 0l-4.24-4.24a8 8 0 1 1 11.32 0z"/></svg></div>
+        <b>موقعیت</b><span>نمایش ←</span>
+      </button>
+      <button type="button" class="card devc" id="dev-scan">
+        <div class="ric" style="--c:#F59E0B"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V6a2 2 0 0 1 2-2h2M4 17v1a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v1M16 20h2a2 2 0 0 0 2-2v-1M5 12h14"/></svg></div>
+        <b>اسکنر</b><span>QR و بارکد ←</span>
+      </button>
+      <button type="button" class="card devc" id="dev-clipboard">
+        <div class="ric" style="--c:#EC4899"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="2"/></svg></div>
+        <b>کلیپ‌بورد</b><span>خواندن ←</span>
+      </button>
+      <button type="button" class="card devc wide" id="dev-info">
+        <div class="ric" style="--c:#8B5CF6"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="17" height="10" rx="2.5"/><path d="M22 11v2"/></svg></div>
+        <b>اطلاعات گوشی</b><span>مدل، اندروید و باتری ←</span>
+      </button>
+    </div>
   </div>
 </section>
 
@@ -172,6 +199,10 @@
       <div class="fin"><label>
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3"/></svg>
         api key</label><div dir="ltr" class="ltr"><input id="prov-key" class="ltr pw" type="password" placeholder="sk-…" dir="ltr"></div></div>
+      <div class="form-row vrow">
+        <span>پشتیبانی از تصویر (vision)</span>
+        <button type="button" class="tg sm" id="prov-vision"><i></i></button>
+      </div>
       <button type="submit" class="pbtn sm" id="prov-submit">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#04140E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
         <span id="prov-submit-t">افزودن provider</span>
@@ -209,6 +240,26 @@
   </button>
 </section>
 
+<!-- ۷ · ورک‌اسپیس -->
+<section class="screen" id="screen-workspace">
+  <div class="hd">
+    <div class="hdl">
+      <div class="hic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/></svg></div>
+      <div><div class="ht">ورک‌اسپیس</div><div class="hs">فایل‌های داخل اپ (دستیار هم به آن دسترسی دارد)</div></div>
+    </div>
+    <div class="hdr"><div class="ib" id="ws-refresh" title="تازه‌سازی">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11A8.1 8.1 0 0 0 4.5 9M4 5v4h4M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg>
+    </div></div>
+  </div>
+  <div class="body">
+    <div class="crumbs" id="ws-crumbs"></div>
+    <div id="ws-list" style="display:flex;flex-direction:column;gap:10px"></div>
+  </div>
+  <button type="button" class="fab" id="ws-add" title="فایل یا پوشهٔ جدید">
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#04140E" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+</section>
+
 <!-- nav مشترک -->
 <nav class="nav" id="nav">
   <button type="button" class="ni on" data-tab="chat">
@@ -235,10 +286,16 @@
     <div class="nip"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg></div>
     <span>تسک‌ها</span>
   </button>
+  <button type="button" class="ni" data-tab="workspace">
+    <div class="nip"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/></svg></div>
+    <span>ورک‌اسپیس</span>
+  </button>
 </nav>
 
+<div class="modal" id="modal" hidden><div class="mcard" id="modal-card"></div></div>
 <div id="toast"></div>
 </div>
 <script src="app.js"></script>
+<script src="agent.js"></script>
 </body>
 </html>
