@@ -1,6 +1,6 @@
-/* دستیار کیکسی — agent client · attachments · workspace · device access
- * Loaded after app.js (uses: g, call, toast, errMsg, fa, esc, armIa, messagesEl, renderMsg).
- * Plain JS, no framework. */
+/* Kaixi v3 — agent client (streaming) · attachments · workspace · device access.
+ * Loaded after app.js (uses: g, call, toast, errMsg, fa, esc, icon, onPress, UI, Chat, Net,
+ * setBusy, TOOL_LABEL, messagesEl, renderMsg). Plain JS, no framework. */
 (function () {
   'use strict';
 
@@ -10,43 +10,8 @@
   const VALUE_CAP = 8000; // chars of a local tool result sent back to the server
 
   /* ================================================================
-   *  Small UI kit: modal (confirm / viewer / editor)
+   *  File helpers + viewer
    * ================================================================ */
-  const modal = document.getElementById('modal');
-  const modalCard = document.getElementById('modal-card');
-  let modalClose = null;
-
-  function closeModal(value) {
-    modal.hidden = true;
-    modalCard.innerHTML = '';
-    const fn = modalClose;
-    modalClose = null;
-    if (fn) fn(value);
-  }
-  modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(false); });
-
-  function openModal(html, onClose) {
-    if (modalClose) closeModal(false);
-    modalCard.innerHTML = html;
-    modal.hidden = false;
-    modalClose = onClose || null;
-  }
-
-  /** Explicit confirmation (delete / SMS / location). Resolves true/false. */
-  function confirmDialog(title, bodyHtml, okLabel, danger) {
-    return new Promise((resolve) => {
-      openModal(`
-        <div class="mh"><b>${esc(title)}</b></div>
-        <div class="mb">${bodyHtml}</div>
-        <div class="btns">
-          <button type="button" class="pbtn${danger ? ' danger' : ''}" data-ok>${esc(okLabel || 'تأیید')}</button>
-          <button type="button" class="gbtn" data-no>لغو</button>
-        </div>`, resolve);
-      modalCard.querySelector('[data-ok]').addEventListener('click', () => closeModal(true));
-      modalCard.querySelector('[data-no]').addEventListener('click', () => closeModal(false));
-    });
-  }
-
   function b64ToText(b64) {
     try {
       const bin = atob(b64);
@@ -54,12 +19,6 @@
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       return new TextDecoder('utf-8').decode(bytes);
     } catch (_) { return ''; }
-  }
-  function textToB64(text) {
-    const bytes = new TextEncoder().encode(text);
-    let bin = '';
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(bin);
   }
   function fmtSize(n) {
     n = Number(n) || 0;
@@ -69,9 +28,21 @@
   }
   const isHtml = (f) => /html/i.test(f.mime || '') || /\.html?$/i.test(f.name || '');
   const isImage = (f) => /^image\//i.test(f.mime || '') || /\.(png|jpe?g|gif|webp)$/i.test(f.name || '');
+  const isPdf = (f) => /pdf/i.test(f.mime || '') || /\.pdf$/i.test(f.name || '');
   const isTextLike = (f) => /^text\/|json|xml|csv|markdown/i.test(f.mime || '') || /\.(txt|md|csv|json|xml|log|html?|js|css)$/i.test(f.name || '');
+  const ext = (name) => { const m = String(name || '').match(/\.([a-z0-9]{1,5})$/i); return m ? m[1].toLowerCase() : ''; };
 
-  /** Viewer: HTML in sandboxed iframe, image as data URL, text/CSV in <pre>. */
+  /** Icon + tint for a file type (used by chips and workspace rows). */
+  function fileKind(f) {
+    if (f.is_dir) return { ic: 'folder', c: 'var(--primary)' };
+    if (isImage(f)) return { ic: 'photo', c: 'var(--pink)' };
+    if (isPdf(f)) return { ic: 'file-text', c: 'var(--danger)' };
+    if (isHtml(f) || /\.(js|css|json|xml|py|rs|kt|ts)$/i.test(f.name || '')) return { ic: 'code', c: 'var(--warn)' };
+    if (isTextLike(f)) return { ic: 'file-text', c: 'var(--info)' };
+    return { ic: 'file', c: 'var(--text-2)' };
+  }
+
+  /** Viewer: HTML in a sandboxed iframe, image as data URL, text/CSV in <pre>. */
   function openViewer(f) {
     let body;
     let text = f.text != null ? f.text : (f.content_b64 && isTextLike(f) ? b64ToText(f.content_b64) : null);
@@ -79,22 +50,16 @@
     const dataUrl = f.dataUrl || (typeof f.content === 'string' && f.content.startsWith('data:') ? f.content : null) ||
       (f.content_b64 && isImage(f) ? `data:${f.mime || 'image/jpeg'};base64,${f.content_b64}` : null);
 
-    if (isHtml(f) && text != null) {
-      body = '<iframe class="viewer" sandbox="allow-scripts"></iframe>';
-    } else if (isImage(f) && dataUrl) {
-      body = `<img class="viewer-img" src="${esc(dataUrl)}" alt="${esc(f.name)}">`;
-    } else if (text != null) {
-      body = `<pre class="viewer-pre">${esc(text)}</pre>`;
-    } else {
-      body = '<div class="hint">پیش‌نمایش این نوع فایل ممکن نیست.</div>';
-    }
-    openModal(`
-      <div class="mh"><b>📎 ${esc(f.name || 'فایل')}</b><button type="button" class="ib" data-x>✕</button></div>
+    if (isHtml(f) && text != null) body = '<iframe class="viewer" sandbox="allow-scripts" title="پیش‌نمایش HTML"></iframe>';
+    else if (isImage(f) && dataUrl) body = `<img class="viewer-img" src="${esc(dataUrl)}" alt="${esc(f.name)}">`;
+    else if (text != null) body = `<pre class="viewer-pre">${esc(text)}</pre>`;
+    else body = `<div class="emptybox"><span class="eic">${icon(fileKind(f).ic, 24)}</span><b>پیش‌نمایش ممکن نیست</b><span>این نوع فایل (${esc(f.mime || ext(f.name) || '?')}) در اپ نمایش داده نمی‌شود.</span></div>`;
+
+    const c = UI.open(`${UI.head(f.name || 'فایل', fileKind(f).ic)}
       <div class="mb">${body}</div>
-      <div class="cc"><span>${esc(f.mime || '')}</span><span>${f.size != null ? fmtSize(f.size) : ''}</span></div>`);
-    const fr = modalCard.querySelector('iframe.viewer');
+      <div class="mfoot"><span dir="ltr">${esc(f.mime || '')}</span><span>${f.size != null ? fmtSize(f.size) : ''}</span></div>`, { label: f.name || 'فایل' });
+    const fr = c.querySelector('iframe.viewer');
     if (fr) fr.srcdoc = text;
-    modalCard.querySelector('[data-x]').addEventListener('click', () => closeModal(false));
   }
 
   /* ================================================================
@@ -124,27 +89,39 @@
   }
 
   /* ================================================================
-   *  Attachments (📎)
+   *  Attachments (📎 tap = pick files · long-press = camera)
    * ================================================================ */
   const chipsEl = document.getElementById('att-chips');
   const fileCache = new Map(); // name -> {name,mime,size,content_b64|text|content}
   let pending = [];
 
+  function thumbHtml(f) {
+    if (isImage(f) && f.content_b64) return `<span class="thumb"><img src="data:${esc(f.mime || 'image/jpeg')};base64,${f.content_b64}" alt=""></span>`;
+    const k = fileKind(f);
+    return `<span class="thumb" style="color:${k.c};background:color-mix(in srgb,${k.c} 14%,transparent)">${ext(f.name) || icon(k.ic, 16)}</span>`;
+  }
+
   function renderChips() {
     chipsEl.innerHTML = '';
     chipsEl.hidden = !pending.length;
     pending.forEach((f, i) => {
-      const c = document.createElement('span');
+      const c = document.createElement('div');
       c.className = 'achip';
-      c.innerHTML = `📎 <span class="an">${esc(f.name)}</span><small>${fmtSize(f.size)}</small><button type="button" title="حذف">✕</button>`;
-      c.querySelector('.an').addEventListener('click', () => openViewer(f));
-      c.querySelector('button').addEventListener('click', () => { pending.splice(i, 1); renderChips(); });
+      c.setAttribute('role', 'button');
+      c.tabIndex = 0;
+      c.setAttribute('aria-label', 'پیش‌نمایش ' + f.name);
+      c.innerHTML = `${thumbHtml(f)}<span class="ainfo"><span class="an">${esc(f.name)}</span><small>${fmtSize(f.size)}</small></span><button type="button" class="ax" aria-label="حذف پیوست ${esc(f.name)}">${icon('x', 14)}</button>`;
+      c.addEventListener('click', (e) => { if (!e.target.closest('.ax')) openViewer(f); });
+      c.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === c) openViewer(f); });
+      c.querySelector('.ax').addEventListener('click', () => { pending.splice(i, 1); renderChips(); });
       chipsEl.appendChild(c);
     });
+    document.dispatchEvent(new CustomEvent('kaixi:attachments', { detail: { count: pending.length } }));
   }
 
   function addFiles(list) {
     for (const f of list || []) {
+      if (!f) continue;
       if (pending.length >= MAX_FILES) { toast(`حداکثر ${fa(MAX_FILES)} پیوست`, 'error'); break; }
       if (Number(f.size) > MAX_BYTES) { toast(`«${f.name}» بیشتر از ۵ مگابایت است`, 'error'); continue; }
       pending.push({ name: f.name, mime: f.mime || 'application/octet-stream', size: Number(f.size) || 0, content_b64: f.content_b64 });
@@ -153,41 +130,31 @@
   }
 
   async function pickAttachments() {
-    try {
-      const r = await invoke('device', { method: 'pickFiles', args: { multiple: true } });
-      addFiles(r.files);
-    } catch (e) { toast(errMsg(e), 'error'); }
+    try { const r = await invoke('device', { method: 'pickFiles', args: { multiple: true } }); addFiles(r.files); }
+    catch (e) { toast(errMsg(e), 'error'); }
   }
   async function captureAttachment() {
-    try {
-      const r = await invoke('device', { method: 'cameraCapture', args: {} });
-      addFiles([r]);
-    } catch (e) { toast(errMsg(e), 'error'); }
+    try { const r = await invoke('device', { method: 'cameraCapture', args: {} }); addFiles([r]); }
+    catch (e) { toast(errMsg(e), 'error'); }
   }
+  onPress(document.getElementById('btn-attach'), { onTap: pickAttachments, onLong: captureAttachment, ms: 650 });
 
-  const attachBtn = document.getElementById('btn-attach');
-  let attTimer = null, attLong = false;
-  attachBtn.addEventListener('pointerdown', () => {
-    attLong = false;
-    attTimer = setTimeout(() => { attLong = true; captureAttachment(); }, 650);
-  });
-  attachBtn.addEventListener('pointerup', () => {
-    clearTimeout(attTimer);
-    if (!attLong) pickAttachments();
-  });
-  attachBtn.addEventListener('pointerleave', () => clearTimeout(attTimer));
-
-  /** Adds clickable «📎 name» chips under a message element. */
+  /** Adds clickable attachment chips to a message element. names: [string | {name,id}] */
   function decorate(msgEl, names) {
     if (!names || !names.length) return;
+    const old = msgEl.querySelector('.attchips.inmsg');
+    if (old) old.remove();
     const wrap = document.createElement('div');
     wrap.className = 'attchips inmsg';
     names.forEach((n) => {
-      const c = document.createElement('span');
+      const name = n.name || n;
+      const cached = fileCache.get(name) || { name };
+      const c = document.createElement('button');
+      c.type = 'button';
       c.className = 'achip';
-      c.innerHTML = `📎 <span class="an">${esc(n.name || n)}</span>`;
+      c.setAttribute('aria-label', 'مشاهدهٔ پیوست ' + name);
+      c.innerHTML = `${thumbHtml(cached)}<span class="ainfo"><span class="an">${esc(name)}</span>${cached.size ? `<small>${fmtSize(cached.size)}</small>` : ''}</span>`;
       c.addEventListener('click', async () => {
-        const name = n.name || n;
         if (fileCache.has(name)) return openViewer(fileCache.get(name));
         if (n.id) {
           try {
@@ -196,12 +163,11 @@
             return openViewer(r.file);
           } catch (e) { return toast(errMsg(e), 'error'); }
         }
-        toast('پیش‌نمایش فقط برای فایل‌های همین نشست در دسترس است', 'error');
+        toast('پیش‌نمایش فقط برای فایل‌های همین نشست در دسترس است', 'info');
       });
       wrap.appendChild(c);
     });
-    const ts = msgEl.querySelector('.ts');
-    msgEl.insertBefore(wrap, ts);
+    msgEl.insertBefore(wrap, msgEl.querySelector('.meta'));
   }
 
   /** Splits "[پیوست: name]" tags out of a stored message. */
@@ -212,39 +178,15 @@
   }
 
   /* ================================================================
-   *  Agent loop (server JSON protocol + local tools)
+   *  Agent / chat turn: streaming (agent_stream · chat_stream) with
+   *  fallback to the classic JSON actions (agent · chat), local tools,
+   *  conversations, regenerate / edit, and real cancellation.
    * ================================================================ */
-  function sessionId() {
-    let s = localStorage.getItem('kaixi.session');
-    if (!s) {
-      s = 'app_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
-      localStorage.setItem('kaixi.session', s);
-    }
-    return s;
+  function newSessionId() {
+    return 'app_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
   }
-  function resetSession() { localStorage.removeItem('kaixi.session'); }
-
-  const TOOL_LABEL = {
-    time: 'ساعت', search: 'جستجوی وب', fetch: 'خواندن صفحه', memory_read: 'خواندن حافظه',
-    memory_write: 'نوشتن حافظه', skill_read: 'مهارت', task_run: 'اجرای تسک', file_save: 'ذخیرهٔ فایل',
-    workspace_list: 'فهرست ورک‌اسپیس', workspace_read: 'خواندن فایل', workspace_write: 'نوشتن فایل',
-    workspace_delete: 'حذف فایل', device_contacts: 'مخاطبین', device_info: 'اطلاعات گوشی',
-    device_location: 'موقعیت', device_sms_read: 'خواندن پیامک', device_sms_send: 'ارسال پیامک',
-    device_clipboard_read: 'خواندن کلیپ‌بورد', device_clipboard_write: 'نوشتن کلیپ‌بورد',
-    device_scan: 'اسکنر', file_pick: 'انتخاب فایل',
-  };
-
-  function toolCard(t) {
-    const d = document.createElement('div');
-    d.className = 'msg in';
-    d.innerHTML = `<div class="toolcard${t.ok ? '' : ' bad'}">
-      <div class="tch"><span class="tcb">${t.ok ? '✅ نتیجهٔ ابزار' : '❌ خطای ابزار'}</span><span class="tcn">
-        ${esc(TOOL_LABEL[t.name] || '')} · <code dir="ltr">${esc(t.name)}</code></span></div>
-      <div class="tcr">${esc(t.summary || '')}</div>
-      ${t.step ? `<div class="tcf">مرحلهٔ ${fa(t.step)}</div>` : ''}
-    </div>`;
-    return d;
-  }
+  /* kept for API compatibility (v2 stored one session for every message) */
+  function resetSession() { try { localStorage.removeItem('kaixi.session'); } catch (_) { /* ignore */ } }
 
   function clip(v) {
     let s;
@@ -266,7 +208,7 @@
         return r;
       }
       case 'workspace_delete': {
-        const ok = await confirmDialog('حذف فایل', `دستیار می‌خواهد <b dir="ltr">${esc(a.path || '')}</b> را حذف کند.`, 'حذف کن', true);
+        const ok = await UI.confirm('حذف فایل', `دستیار می‌خواهد <b dir="ltr">${esc(a.path || '')}</b> را از ورک‌اسپیس حذف کند.`, 'حذف کن', true, 'trash');
         if (!ok) throw new Error('کاربر حذف را رد کرد');
         const r = await invoke('ws_delete', { path: String(a.path || '') });
         if (window.KaixiWS) KaixiWS.refreshIfOpen();
@@ -275,14 +217,14 @@
       case 'device_contacts': return dev('contacts', { query: a.query || '', limit: a.limit || 50 });
       case 'device_info': return dev('deviceInfo');
       case 'device_location': {
-        const ok = await confirmDialog('ارسال موقعیت', 'دستیار می‌خواهد موقعیت فعلی گوشی را بخواند و به سرور بفرستد.', 'اجازه بده', false);
+        const ok = await UI.confirm('ارسال موقعیت', 'دستیار می‌خواهد موقعیت فعلی گوشی را بخواند و برای پاسخ به سرور بفرستد.', 'اجازه بده', false, 'pin');
         if (!ok) throw new Error('کاربر ارسال موقعیت را رد کرد');
         return dev('location');
       }
       case 'device_sms_read': return dev('smsRead', { limit: a.limit || 10 });
       case 'device_sms_send': {
-        const ok = await confirmDialog('ارسال پیامک',
-          `گیرنده: <b dir="ltr">${esc(a.to || '')}</b><pre class="viewer-pre">${esc(a.body || '')}</pre>`, 'ارسال پیامک', true);
+        const ok = await UI.confirm('ارسال پیامک',
+          `گیرنده: <b dir="ltr">${esc(a.to || '')}</b><pre class="viewer-pre" dir="auto">${esc(a.body || '')}</pre>`, 'ارسال پیامک', true, 'sms');
         if (!ok) throw new Error('کاربر ارسال پیامک را رد کرد');
         return dev('smsSend', { to: String(a.to || ''), body: String(a.body || '') });
       }
@@ -303,53 +245,186 @@
     }
   }
 
+  const streamWanted = () => (!window.Prefs || Prefs.get().stream !== false) && Net.canStream();
+  const cancelledError = () => Object.assign(new Error('متوقف شد'), { cancelled: true, __net: true });
+
   /**
-   * Sends a message through action=agent and drives the local-tool round
-   * trips (action=agent_step) until a final reply arrives.
-   * holder = the assistant placeholder message element (from renderMsg).
+   * Runs one streaming request and dispatches its SSE events.
+   * Returns {done, pending, error, events}.
    */
-  async function send(text, holder) {
-    const atts = pending.slice();
-    pending = [];
-    renderChips();
+  async function streamOnce(action, body, ctx) {
+    const out = { done: null, pending: null, error: null, events: 0 };
+    const id = ctx.run.id();
+    try {
+      await Net.stream(action, body, {
+        id,
+        onEvent: (ev) => {
+          out.events++;
+          if (ctx.run.cancelled) return;
+          handleEvent(ev, ctx, out);
+        },
+      });
+    } finally {
+      ctx.run.release(id);
+    }
+    return out;
+  }
+
+  function handleEvent(ev, ctx, out) {
+    const h = ctx.holder;
+    switch (ev.type) {
+      case 'conversation': if (ctx.onMeta) ctx.onMeta({ conversation: ev.conversation }); break;
+      case 'user_message': if (ctx.onMeta) ctx.onMeta({ user_message: ev.message }); break;
+      case 'status': {
+        const li = Chat.addStep(h, { name: ev.tool, running: true, summary: 'در حال اجرا…' });
+        (ctx.running[ev.tool] = ctx.running[ev.tool] || []).push(li);
+        setBusy(true, `در حال اجرای «${TOOL_LABEL[ev.tool] || ev.tool}»…`);
+        break;
+      }
+      case 'step': {
+        const t = ev.step || {};
+        const list = ctx.running[t.name];
+        if (list && list.length) Chat.removeStep(list.shift());
+        Chat.addStep(h, t);
+        ctx.shown++;
+        setBusy(true, 'در حال فکر کردن…');
+        break;
+      }
+      case 'delta':
+        if (!ctx.streamedOnce) { ctx.streamedOnce = true; setBusy(true, 'در حال نوشتن…'); }
+        Chat.streamDelta(h, ev.text);
+        break;
+      case 'reset': Chat.streamReset(h); break;
+      case 'pending': out.pending = ev; break;
+      case 'done': out.done = ev; break;
+      case 'title': if (ctx.onMeta) ctx.onMeta({ title: ev.title, conversation_id: ev.conversation_id }); break;
+      case 'final': if (ctx.onMeta && ev.conversation) ctx.onMeta({ conversation: ev.conversation }); break;
+      case 'error': out.error = ev; break;
+      default: break;
+    }
+  }
+
+  /** Runs the local tools of a pending agent response (with confirmations). */
+  async function runPending(pend, ctx) {
+    const results = [];
+    for (const c of pend.local_calls || []) {
+      if (ctx.run.cancelled) throw cancelledError();
+      const li = Chat.addStep(ctx.holder, { name: c.name, running: true, summary: 'روی گوشی اجرا می‌شود…' });
+      setBusy(true, `در حال اجرای «${TOOL_LABEL[c.name] || c.name}» روی گوشی…`);
+      try {
+        results.push({ id: c.id, ok: true, value: clip(await runLocal(c)) });
+      } catch (e) {
+        results.push({ id: c.id, ok: false, error: errMsg(e) });
+      }
+      Chat.removeStep(li); /* the server trace reports the real outcome */
+    }
+    if (ctx.run.cancelled) throw cancelledError();
+    return results;
+  }
+
+  /**
+   * One chat turn.
+   * opts: {text, holder, run, conversationId, mode:'agent'|'chat', regenerate, editMessageId, onMeta}
+   * Resolves with the final server result ({reply, trace, user_message, assistant_message, ...}).
+   */
+  async function send(opts) {
+    if (typeof opts === 'string') opts = { text: opts, holder: arguments[1], run: arguments[2] }; /* v2 signature */
+    const { holder, run } = opts;
+    const text = opts.text || '';
+    const atts = opts.regenerate || opts.editMessageId ? [] : pending.slice();
+    if (!opts.regenerate && !opts.editMessageId) { pending = []; renderChips(); }
     atts.forEach((f) => fileCache.set(f.name, f));
-    const sid = sessionId();
-    let shown = 0;
+    const sid = newSessionId();
+    run.sessionId = sid;
+
+    await Net.probe(); /* cached; re-probes when the boot probe ran offline */
+    const convMode = Net.has('conversations');
+    const mode = opts.mode === 'chat' && !atts.length ? 'chat' : 'agent';
+    const body = { text, session_id: sid };
+    if (atts.length) body.attachments = atts.map((f) => ({ name: f.name, mime: f.mime, size: f.size, content_b64: f.content_b64 }));
+    if (convMode) {
+      if (opts.conversationId) body.conversation_id = opts.conversationId;
+      else body.new_conversation = true;
+      if (opts.regenerate) body.regenerate = true;
+      if (opts.editMessageId) body.edit_message_id = opts.editMessageId;
+    }
+    const ctx = { holder, run, onMeta: opts.onMeta, running: {}, shown: 0, streamedOnce: false };
     const showTrace = (trace) => {
-      (trace || []).slice(shown).forEach((t) => messagesEl.insertBefore(toolCard(t), holder));
-      shown = (trace || []).length;
-      messagesEl.scrollTop = messagesEl.scrollHeight;
+      (trace || []).slice(ctx.shown).forEach((t) => Chat.addStep(holder, t));
+      ctx.shown = Math.max(ctx.shown, (trace || []).length);
+    };
+    const meta = (r) => {
+      if (!ctx.onMeta || !r) return;
+      if (r.conversation) ctx.onMeta({ conversation: r.conversation });
+      else if (r.conversation_id) ctx.onMeta({ conversation: { id: r.conversation_id } });
+      if (r.user_message) ctx.onMeta({ user_message: r.user_message });
     };
 
-    let r = await call('agent', 'POST', {
-      text,
-      session_id: sid,
-      attachments: atts.map((f) => ({ name: f.name, mime: f.mime, size: f.size, content_b64: f.content_b64 })),
-    });
-    if (r.ok === false) throw new Error(r.error || 'خطا');
-    showTrace(r.trace);
+    let useStream = streamWanted() && Net.has(mode === 'chat' ? 'stream' : 'agent_stream');
+    let r = null;
 
-    let guard = 0;
-    while (r.pending && guard++ < 8) {
-      const results = [];
-      for (const c of r.local_calls || []) {
-        holder.querySelector('.bub').textContent = `در حال اجرای «${TOOL_LABEL[c.name] || c.name}» روی گوشی…`;
-        try {
-          results.push({ id: c.id, ok: true, value: clip(await runLocal(c)) });
-        } catch (e) {
-          results.push({ id: c.id, ok: false, error: errMsg(e) });
-        }
+    /* ---- first request ---- */
+    if (useStream) {
+      try {
+        const out = await streamOnce(mode === 'chat' ? 'chat_stream' : 'agent_stream', body, ctx);
+        if (run.cancelled) throw cancelledError();
+        if (out.error) throw Object.assign(new Error(out.error.error || 'خطا'), { __net: true, status: out.error.status });
+        r = out.done || out.pending;
+        if (!r) throw Object.assign(new Error('پاسخ کامل از سرور نرسید'), { __net: true, incomplete: true, events: out.events });
+      } catch (e) {
+        if (run.cancelled || e.cancelled) throw cancelledError();
+        /* Streaming unavailable (old server / no Channel) and nothing happened yet -> classic request. */
+        if ((e.noStream || e.unknownAction || (e.status === 404 && !e.events)) && !e.events) useStream = false;
+        else throw e;
       }
-      holder.querySelector('.bub').textContent = '…';
-      r = await call('agent_step', 'POST', { session_id: r.session_id || sid, results });
+    }
+    if (!useStream && !r) {
+      const id = run.id();
+      try {
+        r = await call(mode === 'chat' ? 'chat' : 'agent', 'POST', body, { id });
+      } finally { run.release(id); }
+      if (run.cancelled) throw cancelledError();
       if (r.ok === false) throw new Error(r.error || 'خطا');
+      meta(r);
       showTrace(r.trace);
     }
 
-    holder.querySelector('.bub').textContent = r.reply || '…';
-    if (r.files && r.files.length) decorate(holder, r.files);
+    /* ---- local tool round trips ---- */
+    let guard = 0;
+    while (r && r.pending && guard++ < 8) {
+      meta(r);
+      if (!useStream) showTrace(r.trace);
+      const results = await runPending(r, ctx);
+      Chat.setTyping(holder);
+      setBusy(true, 'در حال فکر کردن…');
+      const stepBody = { session_id: r.session_id || sid, results };
+      if (useStream) {
+        const out = await streamOnce('agent_step_stream', stepBody, ctx);
+        if (run.cancelled) throw cancelledError();
+        if (out.error) throw Object.assign(new Error(out.error.error || 'خطا'), { __net: true });
+        r = out.done || out.pending;
+        if (!r) throw Object.assign(new Error('پاسخ کامل از سرور نرسید'), { __net: true });
+      } else {
+        const id = run.id();
+        try { r = await call('agent_step', 'POST', stepBody, { id }); } finally { run.release(id); }
+        if (run.cancelled) throw cancelledError();
+        if (r.ok === false) throw new Error(r.error || 'خطا');
+        showTrace(r.trace);
+      }
+    }
+
+    /* ---- final answer ---- */
+    if (!useStream) showTrace(r.trace);
+    meta(r);
+    Chat.finishSteps(holder);
+    if (r.stopped) holder.classList.add('was-stopped');
+    await Chat.streamEnd(holder, r.reply || '…');
+    if (r.files && r.files.length) {
+      r.files.forEach((f) => { if (f && f.name && f.content_b64) fileCache.set(f.name, f); });
+      decorate(holder, r.files);
+    }
     (r.notify || []).forEach((n) => notify(n.title, n.body));
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    Chat.autoScroll();
     return r;
   }
 
@@ -358,85 +433,79 @@
    * ================================================================ */
   const wsList = document.getElementById('ws-list');
   const wsCrumbs = document.getElementById('ws-crumbs');
-  let cwd = '';
+  let cwd = '', wsLoaded = false;
 
   function crumbs() {
     wsCrumbs.innerHTML = '';
     const parts = cwd ? cwd.split('/') : [];
-    const mk = (label, path) => {
-      const s = document.createElement('span');
-      s.textContent = label;
+    const mk = (label, path, isHome) => {
+      const s = document.createElement('button');
+      s.type = 'button';
+      s.innerHTML = isHome ? `<span style="display:inline-flex;gap:4px;align-items:center">${icon('folder', 14)} ${esc(label)}</span>` : esc(label);
       s.addEventListener('click', () => { cwd = path; load(); });
       wsCrumbs.appendChild(s);
     };
-    mk('ورک‌اسپیس', '');
+    mk('ورک‌اسپیس', '', true);
     parts.forEach((p, i) => {
-      const sep = document.createElement('i');
-      sep.textContent = '‹';
+      const sep = document.createElement('span');
+      sep.className = 'sep';
+      sep.innerHTML = icon('chev-left', 14);
       wsCrumbs.appendChild(sep);
       mk(p, parts.slice(0, i + 1).join('/'));
     });
+    const last = wsCrumbs.lastElementChild;
+    if (last) last.setAttribute('aria-current', 'page');
   }
-
-  const FOLDER_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2"/></svg>';
-  const FILE_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"/></svg>';
-  const TRASH_SVG = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
 
   function fmtDate(ms) {
     if (!ms) return '—';
     const d = new Date(ms);
-    return fa(d.toLocaleDateString('fa-IR')) + ' ' + fa(String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'));
+    return d.toLocaleDateString('fa-IR') + ' ' + fa(String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'));
   }
 
-  function itemCard(it) {
+  async function deleteItem(it) {
+    const ok = await UI.confirm(it.is_dir ? 'حذف پوشه' : 'حذف فایل',
+      `«<b dir="auto">${esc(it.name)}</b>» ${it.is_dir ? 'و همهٔ محتوایش ' : ''}برای همیشه حذف شود؟`, 'حذف کن', true, 'trash');
+    if (!ok) return;
+    try { await invoke('ws_delete', { path: it.path }); toast('حذف شد', 'ok'); load(); }
+    catch (err) { toast(errMsg(err), 'error'); }
+  }
+
+  function itemCard(it, i) {
+    const k = fileKind(it);
     const d = document.createElement('div');
     d.className = 'card wsrow';
+    d.tabIndex = 0;
+    d.setAttribute('role', 'button');
+    d.setAttribute('aria-label', (it.is_dir ? 'پوشهٔ ' : 'فایل ') + it.name + ' — نگه‌داشتن یا کلید Delete برای حذف');
+    d.style.animationDelay = Math.min(i, 10) * 25 + 'ms';
     d.innerHTML = `
-      <div class="ch">
-        <div class="emo ${it.is_dir ? 'dir' : ''}">${it.is_dir ? FOLDER_SVG : FILE_SVG}</div>
-        <div class="cht"><b dir="auto">${esc(it.name)}</b>
-          <span class="muted sm">${it.is_dir ? 'پوشه' : fmtSize(it.size)} · ${fmtDate(it.modified)}</span></div>
-        <button type="button" class="ia del" hidden title="حذف">${TRASH_SVG}</button>
-      </div>`;
+      <span class="fic" style="--c:${k.c}">${icon(k.ic, 20)}${!it.is_dir && ext(it.name) ? `<small>${esc(ext(it.name))}</small>` : ''}</span>
+      <span class="rt"><b dir="auto">${esc(it.name)}</b><span>${it.is_dir ? 'پوشه' : fmtSize(it.size)} · ${fmtDate(it.modified)}</span></span>
+      <button type="button" class="ia del" aria-label="حذف ${esc(it.name)}">${icon('trash', 16)}</button>`;
     const delBtn = d.querySelector('.ia.del');
-    let t = null, long = false;
-    d.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('.ia')) return;
-      long = false;
-      t = setTimeout(() => {
-        long = true;
-        delBtn.hidden = false;
-        armIa(delBtn, () => {});
-        setTimeout(() => { if (delBtn.dataset.armed !== '1') delBtn.hidden = true; }, 3100);
-        toast('برای حذف، آیکن قرمز را بزنید', 'error');
-      }, 650);
-    });
-    d.addEventListener('pointerup', (e) => {
-      clearTimeout(t);
-      if (long || e.target.closest('.ia')) return;
-      if (it.is_dir) { cwd = it.path; load(); } else openFile(it.path);
-    });
-    d.addEventListener('pointerleave', () => clearTimeout(t));
-    delBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      if (delBtn.dataset.armed !== '1') { delBtn.hidden = true; return; }
-      delBtn.dataset.armed = '';
-      delBtn.classList.remove('armed');
-      try { await invoke('ws_delete', { path: it.path }); toast('حذف شد', 'ok'); load(); }
-      catch (err) { toast(errMsg(err), 'error'); }
+    delBtn.addEventListener('pointerup', (e) => e.stopPropagation());
+    delBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteItem(it); });
+    onPress(d, {
+      onTap: (e) => { if (e && e.target && e.target.closest && e.target.closest('.ia')) return; if (it.is_dir) { cwd = it.path; load(); } else openFile(it.path); },
+      onLong: () => deleteItem(it),
+      ms: 650,
     });
     return d;
   }
 
   async function load() {
     crumbs();
+    if (!wsLoaded) wsList.innerHTML = Array.from({ length: 4 }, () => `<div class="sk-card"><div class="sk-row"><div class="sk sk-av"></div><div class="sk-lines"><div class="sk sk-l w40"></div><div class="sk sk-l w60"></div></div></div></div>`).join('');
     try {
       const r = await invoke('ws_list', { path: cwd });
+      wsLoaded = true;
       wsList.innerHTML = '';
-      (r.items || []).forEach((it) => wsList.appendChild(itemCard(it)));
-      if (!(r.items || []).length) wsList.innerHTML = '<div class="hint">این پوشه خالی است — با + فایل یا پوشه بساز.</div>';
+      const items = (r.items || []).slice().sort((a, b) => (b.is_dir - a.is_dir) || String(a.name).localeCompare(String(b.name), 'fa'));
+      items.forEach((it, i) => wsList.appendChild(itemCard(it, i)));
+      if (!items.length) wsList.innerHTML = `<div class="emptybox"><span class="eic">${icon('folder', 24)}</span><b>این پوشه خالی است</b><span>با «جدید» فایل یا پوشه بساز؛ دستیار هم می‌تواند اینجا بنویسد.</span></div>`;
     } catch (e) {
-      wsList.innerHTML = `<div class="hint">${esc(errMsg(e))}</div>`;
+      wsList.innerHTML = `<div class="emptybox"><span class="eic">${icon('alert', 24)}</span><b>خطا</b><span>${esc(errMsg(e))}</span></div>`;
     }
   }
 
@@ -445,71 +514,62 @@
     try { f = await invoke('ws_read', { path }); } catch (e) { toast(errMsg(e), 'error'); return; }
     if (f.b64 != null) {
       if (isImage(f)) return openViewer({ name: f.name, mime: f.mime, size: f.size, content_b64: f.b64 });
-      openModal(`
-        <div class="mh"><b>${esc(f.name)}</b><button type="button" class="ib" data-x>✕</button></div>
-        <div class="mb"><div class="hint">فایل باینری است (${fmtSize(f.size)}) و قابل ویرایش متنی نیست.</div></div>
-        <div class="btns"><button type="button" class="pbtn" data-share>اشتراک‌گذاری</button></div>`);
-      bindBinary(f);
+      const c = UI.open(`${UI.head(f.name, fileKind(f).ic)}
+        <div class="emptybox"><span class="eic">${icon('file', 24)}</span><b>فایل باینری</b><span>${fmtSize(f.size)} — قابل ویرایش متنی نیست.</span></div>
+        <div class="btns"><button type="button" class="pbtn" data-share>${icon('share', 18)} اشتراک‌گذاری</button></div>`, { label: f.name });
+      c.querySelector('[data-share]').addEventListener('click', async () => {
+        try { await dev('shareFile', { name: f.name, mime: f.mime, content_b64: f.b64 }); } catch (e) { toast(errMsg(e), 'error'); }
+      });
       return;
     }
-    openModal(`
-      <div class="mh"><b dir="auto">${esc(f.name)}</b><button type="button" class="ib" data-x>✕</button></div>
-      <textarea class="ta editor" spellcheck="false" dir="auto"></textarea>
-      <div class="cc"><span>${esc(f.mime)}</span><span data-n></span></div>
+    const c = UI.open(`${UI.head(f.name, fileKind(f).ic)}
+      <label class="sr-only" for="ws-editor">محتوای فایل</label>
+      <textarea class="ta editor" id="ws-editor" spellcheck="false" dir="auto"></textarea>
+      <div class="mfoot"><span dir="ltr">${esc(f.mime)}</span><span data-n></span></div>
       <div class="btns">
-        <button type="button" class="pbtn" data-save>ذخیره</button>
-        ${isHtml(f) ? '<button type="button" class="gbtn" data-prev>پیش‌نمایش</button>' : ''}
-        <button type="button" class="gbtn" data-share>اشتراک</button>
-      </div>`);
-    const ta = modalCard.querySelector('textarea');
-    const n = modalCard.querySelector('[data-n]');
+        <button type="button" class="pbtn" data-save>${icon('save', 18)} ذخیره</button>
+        ${isHtml(f) ? `<button type="button" class="gbtn" data-prev>${icon('eye', 16)} پیش‌نمایش</button>` : ''}
+        <button type="button" class="gbtn" data-share>${icon('share', 16)} اشتراک</button>
+      </div>`, { label: f.name });
+    const ta = c.querySelector('textarea');
+    const n = c.querySelector('[data-n]');
     ta.value = f.text;
     const upd = () => { n.textContent = fa(ta.value.length) + ' نویسه'; };
     upd();
     ta.addEventListener('input', upd);
-    modalCard.querySelector('[data-x]').addEventListener('click', () => closeModal(false));
-    modalCard.querySelector('[data-save]').addEventListener('click', async () => {
+    c.querySelector('[data-save]').addEventListener('click', async () => {
       try { await invoke('ws_write', { path, content: ta.value, b64: false }); toast('ذخیره شد', 'ok'); load(); }
       catch (e) { toast(errMsg(e), 'error'); }
     });
-    const prev = modalCard.querySelector('[data-prev]');
+    const prev = c.querySelector('[data-prev]');
     if (prev) prev.addEventListener('click', () => openViewer({ name: f.name, mime: f.mime, size: ta.value.length, text: ta.value }));
-    modalCard.querySelector('[data-share]').addEventListener('click', async () => {
-      try { await dev('shareFile', { name: f.name, mime: f.mime, text: ta.value }); }
-      catch (e) { toast(errMsg(e), 'error'); }
-    });
-  }
-  function bindBinary(f) {
-    modalCard.querySelector('[data-x]').addEventListener('click', () => closeModal(false));
-    modalCard.querySelector('[data-share]').addEventListener('click', async () => {
-      try { await dev('shareFile', { name: f.name, mime: f.mime, content_b64: f.b64 }); }
-      catch (e) { toast(errMsg(e), 'error'); }
+    c.querySelector('[data-share]').addEventListener('click', async () => {
+      try { await dev('shareFile', { name: f.name, mime: f.mime, text: ta.value }); } catch (e) { toast(errMsg(e), 'error'); }
     });
   }
 
   document.getElementById('ws-add').addEventListener('click', () => {
-    openModal(`
-      <div class="mh"><b>مورد جدید در «${esc(cwd || 'ورک‌اسپیس')}»</b></div>
-      <div class="fin"><label>نام</label><div><input id="ws-new-name" dir="auto" placeholder="note.md"></div></div>
+    const c = UI.open(`${UI.head('مورد جدید', 'plus')}
+      <div class="hint neutral">${icon('folder', 16)}<span>مسیر: <b dir="auto">${esc(cwd || 'ورک‌اسپیس')}</b></span></div>
+      <div class="fin"><label for="ws-new-name">نام</label><div><input id="ws-new-name" dir="auto" placeholder="note.md" autofocus></div></div>
       <div class="btns">
-        <button type="button" class="pbtn" data-file>فایل جدید</button>
-        <button type="button" class="gbtn" data-dir>پوشهٔ جدید</button>
-      </div>`);
-    const inp = modalCard.querySelector('#ws-new-name');
-    inp.focus();
+        <button type="button" class="pbtn" data-file>${icon('file-plus', 18)} فایل جدید</button>
+        <button type="button" class="gbtn" data-dir>${icon('folder-plus', 18)} پوشهٔ جدید</button>
+      </div>`, { label: 'فایل یا پوشهٔ جدید' });
+    const inp = c.querySelector('#ws-new-name');
     const full = () => {
       const nm = inp.value.trim();
-      if (!nm) { toast('نام لازم است', 'error'); return null; }
+      if (!nm) { toast('نام لازم است', 'error'); inp.focus(); return null; }
       return (cwd ? cwd + '/' : '') + nm;
     };
-    modalCard.querySelector('[data-file]').addEventListener('click', async () => {
+    c.querySelector('[data-file]').addEventListener('click', async () => {
       const p = full(); if (!p) return;
-      try { await invoke('ws_write', { path: p, content: '', b64: false }); closeModal(true); load(); openFile(p); }
+      try { await invoke('ws_write', { path: p, content: '', b64: false }); UI.close(true); load(); setTimeout(() => openFile(p), 230); }
       catch (e) { toast(errMsg(e), 'error'); }
     });
-    modalCard.querySelector('[data-dir]').addEventListener('click', async () => {
+    c.querySelector('[data-dir]').addEventListener('click', async () => {
       const p = full(); if (!p) return;
-      try { await invoke('ws_mkdir', { path: p }); closeModal(true); load(); }
+      try { await invoke('ws_mkdir', { path: p }); UI.close(true); load(); }
       catch (e) { toast(errMsg(e), 'error'); }
     });
   });
@@ -526,64 +586,74 @@
   /* ================================================================
    *  Device cards (tools tab)
    * ================================================================ */
-  function showResult(title, text) {
-    openModal(`
-      <div class="mh"><b>${esc(title)}</b><button type="button" class="ib" data-x>✕</button></div>
-      <pre class="viewer-pre">${esc(text)}</pre>`);
-    modalCard.querySelector('[data-x]').addEventListener('click', () => closeModal(false));
+  function kvSheet(title, ic, rows, extraHtml) {
+    UI.open(`${UI.head(title, ic)}<div class="kv-list">${rows.map(([k, v]) => `<div><span>${esc(k)}</span><b dir="auto">${esc(v)}</b></div>`).join('')}</div>${extraHtml || ''}`, { label: title });
   }
 
-  document.getElementById('dev-contacts').addEventListener('click', async () => {
-    const q = prompt('جستجوی مخاطب (خالی = همه):', '');
-    if (q === null) return;
-    try {
-      const r = await dev('contacts', { query: q.trim(), limit: 100 });
-      const lines = (r.contacts || []).map((c) => `${c.name}: ${(c.phones || []).join('، ')}`);
-      showResult('مخاطبین', lines.length ? lines.join('\n') : 'مخاطبی پیدا نشد.');
-    } catch (e) { toast(errMsg(e), 'error'); }
+  document.getElementById('dev-contacts').addEventListener('click', () => {
+    const c = UI.open(`${UI.head('مخاطبین', 'users')}
+      <form class="searchbar" data-q>${icon('search', 18)}<input type="search" placeholder="نام یا شماره (خالی = همه)" aria-label="جستجوی مخاطب" autofocus></form>
+      <div data-res></div>`, { label: 'مخاطبین' });
+    const res = c.querySelector('[data-res]');
+    c.querySelector('[data-q]').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      res.innerHTML = skeletonRows(3);
+      try {
+        const r = await dev('contacts', { query: c.querySelector('input').value.trim(), limit: 100 });
+        const list = r.contacts || [];
+        res.innerHTML = list.length
+          ? `<div class="kv-list">${list.map((x) => `<div><span dir="auto">${esc(x.name)}</span><b dir="ltr">${esc((x.phones || []).join('، '))}</b></div>`).join('')}</div>`
+          : `<div class="emptybox"><b>مخاطبی پیدا نشد</b></div>`;
+      } catch (err) { res.innerHTML = ''; toast(errMsg(err), 'error'); }
+    });
   });
   document.getElementById('dev-location').addEventListener('click', async () => {
     try {
       const r = await dev('location');
-      showResult('موقعیت فعلی', `عرض: ${r.lat}\nطول: ${r.lon}\nدقت: ${Math.round(r.acc)} متر\nhttps://www.openstreetmap.org/?mlat=${r.lat}&mlon=${r.lon}#map=16/${r.lat}/${r.lon}`);
+      const url = `https://www.openstreetmap.org/?mlat=${r.lat}&mlon=${r.lon}#map=16/${r.lat}/${r.lon}`;
+      kvSheet('موقعیت فعلی', 'pin', [['عرض جغرافیایی', String(r.lat)], ['طول جغرافیایی', String(r.lon)], ['دقت', fa(Math.round(r.acc)) + ' متر']],
+        `<a class="gbtn" href="${esc(url)}" target="_blank" rel="noopener">${icon('globe', 16)} نمایش در OpenStreetMap</a>`);
     } catch (e) { toast(errMsg(e), 'error'); }
   });
   document.getElementById('dev-scan').addEventListener('click', async () => {
     try {
       const r = await invoke('plugin:barcode-scanner|scan', { windowed: false, formats: [] });
-      showResult('نتیجهٔ اسکن', `${r.content}\n\n(${r.format})`);
+      UI.result('نتیجهٔ اسکن', `${r.content}\n\n(${r.format})`, 'scan');
       try { await dev('clipboardWrite', { text: String(r.content || '') }); toast('در کلیپ‌بورد کپی شد', 'ok'); } catch (_) { /* optional */ }
     } catch (e) { toast(errMsg(e), 'error'); }
   });
   document.getElementById('dev-clipboard').addEventListener('click', async () => {
-    try {
-      const r = await dev('clipboardRead');
-      showResult('کلیپ‌بورد', r.text || '(خالی)');
-    } catch (e) { toast(errMsg(e), 'error'); }
+    try { const r = await dev('clipboardRead'); UI.result('کلیپ‌بورد', r.text || '(خالی)', 'clipboard'); }
+    catch (e) { toast(errMsg(e), 'error'); }
   });
   document.getElementById('dev-info').addEventListener('click', async () => {
     try {
       const r = await dev('deviceInfo');
-      showResult('اطلاعات گوشی', `برند: ${r.brand}\nمدل: ${r.model}\nاندروید: ${r.android} (SDK ${r.sdk})\nباتری: ${r.battery}٪ ${r.plugged ? '(در حال شارژ)' : ''}`);
+      kvSheet('اطلاعات گوشی', 'device', [
+        ['برند', r.brand], ['مدل', r.model], ['اندروید', `${r.android} (SDK ${r.sdk})`],
+        ['باتری', fa(r.battery) + '٪' + (r.plugged ? ' · در حال شارژ' : '')],
+      ]);
     } catch (e) { toast(errMsg(e), 'error'); }
   });
 
   /* ================================================================
    *  Public API for app.js
    * ================================================================ */
-  window.KaixiAgent = { send, decorate, splitTags, resetSession, notify, openViewer, confirmDialog, hasPending: () => pending.length > 0 };
+  window.KaixiAgent = {
+    send, decorate, splitTags, resetSession, notify, openViewer,
+    confirmDialog: (t, b, ok, danger) => UI.confirm(t, b, ok, danger),
+    hasPending: () => pending.length > 0,
+    pendingFiles: () => pending.slice(),
+    addFiles,
+  };
 
-  /* پیام‌هایی که پیش از بارگذاری این فایل رندر شدند */
-  document.querySelectorAll('.msg[data-att]').forEach((m) => {
+  /* messages rendered before this file loaded */
+  const decoratePending = () => document.querySelectorAll('.msg[data-att]').forEach((m) => {
     try { decorate(m, JSON.parse(m.dataset.att)); } catch (_) { /* ignore */ }
     delete m.dataset.att;
   });
-  new MutationObserver(() => {
-    document.querySelectorAll('.msg[data-att]').forEach((m) => {
-      try { decorate(m, JSON.parse(m.dataset.att)); } catch (_) { /* ignore */ }
-      delete m.dataset.att;
-    });
-  }).observe(messagesEl, { childList: true });
+  decoratePending();
+  new MutationObserver(decoratePending).observe(messagesEl, { childList: true });
 
   checkTasksDone();
 })();
