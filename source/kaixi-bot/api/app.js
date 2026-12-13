@@ -7,6 +7,11 @@
 //   POST /api/app?action=image   {prompt}        -> {ok, image(dataURL) | imageUrl}
 //   GET  /api/app?action=history                 -> {ok, history[]}
 //   POST /api/app?action=reset                   -> {ok}
+//   POST /api/app?action=agent {text, session_id, history?, attachments?}
+//        -> {ok, reply, trace} | {ok, reply:null, pending, session_id, local_calls, trace}
+//   POST /api/app?action=agent_step {session_id, results:[{id, ok, value|error}]}
+//   POST /api/app?action=file_get {id}           -> {ok, file}
+//   GET  /api/app?action=files                   -> {ok, files[]}
 //
 // Auth: X-App-Token header (or ?token=) must equal env APP_TOKEN.
 
@@ -16,6 +21,8 @@ const db = require('../lib/db');
 const providers = require('../lib/providers');
 const tasksMod = require('../lib/tasks');
 const { getSystem } = require('../lib/personas');
+const agent = require('../lib/agent');
+const store = require('../lib/store');
 
 // chat_id column is bigint -> numeric bucket for the app (no collision with
 // real Telegram chat ids).
@@ -194,14 +201,17 @@ module.exports = async (req, res) => {
           res.status(400).json({ ok: false, error: 'name/base_url/model لازم است' });
           return;
         }
-        const row = await db.createProvider(b);
+        let row = await db.createProvider(b);
+        if (row && b.vision !== undefined) {
+          row = (await db.updateProvider(row.id, { vision: !!b.vision })) || row;
+        }
         providers.invalidate();
         res.status(200).json({ ok: true, provider: row });
         return;
       }
       if (b.op === 'update') {
         const patch = {};
-        for (const k of ['name', 'kind', 'base_url', 'api_key', 'model', 'enabled', 'priority']) {
+        for (const k of ['name', 'kind', 'base_url', 'api_key', 'model', 'enabled', 'priority', 'vision']) {
           if (b[k] !== undefined) patch[k] = b[k];
         }
         const row = await db.updateProvider(b.id, patch);
@@ -338,6 +348,38 @@ module.exports = async (req, res) => {
       return;
     }
 
+    /* ---- agent loop (JSON protocol, remote + local tools) ---- */
+    if (action === 'agent' && req.method === 'POST') {
+      const out = await agent.runAgent(parseBody(req));
+      res.status(200).json(out);
+      return;
+    }
+    if (action === 'agent_step' && req.method === 'POST') {
+      const out = await agent.agentStep(parseBody(req));
+      res.status(200).json(out);
+      return;
+    }
+
+    /* ---- files (attachments + file_save) ---- */
+    if (action === 'file_get' && req.method === 'POST') {
+      const b = parseBody(req);
+      if (!b.id) {
+        res.status(400).json({ ok: false, error: 'id لازم است' });
+        return;
+      }
+      const f = await store.getFile(b.id);
+      if (!f) {
+        res.status(404).json({ ok: false, error: 'فایل پیدا نشد' });
+        return;
+      }
+      res.status(200).json({ ok: true, file: f });
+      return;
+    }
+    if (action === 'files' && req.method === 'GET') {
+      res.status(200).json({ ok: true, files: await store.listFiles(null, 50) });
+      return;
+    }
+
     /* ---- tool toggles ---- */
     if (action === 'tools' && req.method === 'GET') {
       let s = null;
@@ -359,6 +401,7 @@ module.exports = async (req, res) => {
     res.status(400).json({ ok: false, error: 'unknown action' });
   } catch (e) {
     console.error('app api error', e);
-    res.status(500).json({ ok: false, error: ai.humanize(e) });
+    const status = e && Number.isInteger(e.status) ? e.status : 500;
+    res.status(status).json({ ok: false, error: status === 500 ? ai.humanize(e) : String(e.message || e) });
   }
 };

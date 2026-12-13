@@ -1,0 +1,17 @@
+<!--
+  Kaixi v2.1 — paste these lines into
+  src-tauri/gen/android/app/src/main/AndroidManifest.xml
+  directly under the existing  <uses-permission android:name="android.permission.INTERNET" />
+  (nothing else in the manifest changes).
+-->
+<uses-permission android:name="android.permission.READ_CONTACTS" />
+<uses-permission android:name="android.permission.READ_SMS" />
+<uses-permission android:name="android.permission.SEND_SMS" />
+<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+<uses-permission android:name="android.permission.CAMERA" />
+<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-feature android:name="android.hardware.camera" android:required="false" />
+<uses-feature android:name="android.hardware.telephony" android:required="false" />
+<uses-feature android:name="android.hardware.location.gps" android:required="false" />

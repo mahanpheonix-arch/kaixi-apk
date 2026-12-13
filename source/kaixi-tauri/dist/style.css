@@ -162,3 +162,60 @@ input,textarea{font-family:inherit}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #toast.ok{border-color:rgba(16,185,129,.45);color:var(--ac2)}
 #toast.error{border-color:rgba(244,63,94,.5);color:#FDA4AF}
+
+/* ===== v2.1 — ایجنت، پیوست، ورک‌اسپیس، دسترسی گوشی (فقط توکن‌های موجود) ===== */
+
+/* nav: ۷ تب، اسکرول افقی در صورت نیاز */
+.nav{overflow-x:auto;scrollbar-width:none;gap:2px}
+.nav::-webkit-scrollbar{display:none}
+.ni{min-width:56px}
+
+/* پیوست‌ها */
+.attchips{flex:none;display:flex;gap:6px;flex-wrap:wrap;padding:6px 14px 0}
+.attchips.inmsg{padding:6px 2px 0}
+.achip{display:inline-flex;align-items:center;gap:6px;font-size:12px;background:var(--s2);border:1px solid var(--bd2);color:var(--tx);padding:4px 10px;border-radius:12px;max-width:240px;cursor:pointer}
+.achip .an{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.achip small{color:var(--mu);font-size:10.5px;flex:none}
+.achip button{color:var(--mu);font-size:12px;flex:none}
+.achip:active{border-color:rgba(16,185,129,.4)}
+.inp .ib{height:44px;width:44px;border-radius:15px}
+.toolcard.bad{background:linear-gradient(180deg,rgba(244,63,94,.10),rgba(244,63,94,.03));border-color:rgba(244,63,94,.35)}
+.toolcard.bad .tcb{color:#FB7185}
+.toolcard.bad .tch{border-bottom-color:rgba(244,63,94,.25)}
+
+/* مودال (تأیید، مشاهده‌گر، ویرایشگر) */
+.modal{position:fixed;inset:0;z-index:40;display:flex;align-items:flex-end;justify-content:center;background:color-mix(in srgb,var(--bg) 78%,transparent);padding:16px 12px calc(16px + env(safe-area-inset-bottom,0px))}
+.modal[hidden]{display:none}
+.mcard{width:100%;max-width:520px;max-height:88vh;overflow:auto;background:var(--s1);border:1px solid var(--bd2);border-radius:22px;padding:14px;display:flex;flex-direction:column;gap:12px;box-shadow:0 20px 50px rgba(0,0,0,.5)}
+.mh{display:flex;justify-content:space-between;align-items:center;gap:10px}.mh b{font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mb{font-size:14px;line-height:1.9;color:var(--tx)}
+.viewer{width:100%;height:60vh;border:1px solid var(--bd2);border-radius:14px;background:var(--tx)}
+.viewer-img{max-width:100%;border-radius:14px;display:block;border:1px solid var(--bd)}
+.viewer-pre{background:var(--bg);border:1px solid var(--bd2);border-radius:14px;padding:12px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.7;white-space:pre-wrap;word-break:break-word;max-height:60vh;overflow:auto;direction:ltr;text-align:left;margin-top:8px}
+.ta.editor{height:50vh;font-family:ui-monospace,Menlo,monospace;font-size:13px;line-height:1.7}
+.pbtn.danger{background:var(--r);color:var(--tx);box-shadow:0 8px 20px rgba(244,63,94,.28)}
+.mcard .fin input{font-size:14px}
+.mcard .fin div{height:42px}
+
+/* ورک‌اسپیس */
+.crumbs{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12.5px;color:var(--mu);background:var(--s1);border:1px solid var(--bd);border-radius:14px;padding:8px 12px}
+.crumbs span{cursor:pointer;color:var(--ac2)}
+.crumbs span:last-child{color:var(--tx);font-weight:500}
+.crumbs i{font-style:normal;color:var(--mu2)}
+.wsrow{padding:12px 14px;cursor:pointer;user-select:none;-webkit-user-select:none}
+.wsrow .emo{color:var(--mu)}
+.wsrow .emo.dir{color:var(--ac2);background:var(--acd)}
+.wsrow .cht b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* کارت‌های دسترسی گوشی (ابزارها) */
+.devgrid{flex:none;display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.devc{display:flex;flex-direction:column;align-items:flex-start;gap:6px;text-align:right;padding:14px}
+.devc.wide{grid-column:1 / -1}
+.devc b{font-size:14.5px;font-weight:500}
+.devc span{font-size:12px;color:var(--ac2)}
+.devc:active{border-color:rgba(16,185,129,.35)}
+
+/* فرم provider: کلید vision */
+.vrow{padding:4px 4px 2px}
+.vrow span{color:var(--mu);font-size:12.5px}
+.ia[hidden]{display:none}
