@@ -60,6 +60,21 @@ async function pruneSessions(days = 7) {
   await rest(`/ai_agent_sessions?updated_at=lt.${enc(cutoff)}`, { method: 'DELETE' });
 }
 
+// v3: cancellation flag (separate column so saveSession never overwrites it).
+async function cancelSession(sessionId, cancelled = true) {
+  await rest('/ai_agent_sessions?on_conflict=session_id', {
+    method: 'POST',
+    prefer: 'resolution=merge-duplicates,return=minimal',
+    body: { session_id: String(sessionId), cancelled: !!cancelled, updated_at: new Date().toISOString() },
+  });
+  return true;
+}
+
+async function isCancelled(sessionId) {
+  const rows = await rest(`/ai_agent_sessions?session_id=eq.${enc(sessionId)}&select=cancelled`);
+  return !!(rows && rows[0] && rows[0].cancelled);
+}
+
 /* ---- files ---- */
 
 async function saveFile({ session_id, name, mime, size, content }) {
@@ -91,4 +106,4 @@ async function listFiles(sessionId, limit = 50) {
   );
 }
 
-module.exports = { getSession, saveSession, pruneSessions, saveFile, getFile, listFiles };
+module.exports = { getSession, saveSession, pruneSessions, cancelSession, isCancelled, saveFile, getFile, listFiles };

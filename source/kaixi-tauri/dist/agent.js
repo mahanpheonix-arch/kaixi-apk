@@ -1,6 +1,6 @@
-/* Kaixi v3 — agent client · attachments · workspace · device access.
- * Loaded after app.js (uses: g, call, toast, errMsg, fa, esc, icon, onPress, UI, Chat,
- * TOOL_LABEL, messagesEl, renderMsg). Plain JS, no framework. */
+/* Kaixi v3 — agent client (streaming) · attachments · workspace · device access.
+ * Loaded after app.js (uses: g, call, toast, errMsg, fa, esc, icon, onPress, UI, Chat, Net,
+ * setBusy, TOOL_LABEL, messagesEl, renderMsg). Plain JS, no framework. */
 (function () {
   'use strict';
 
@@ -178,17 +178,15 @@
   }
 
   /* ================================================================
-   *  Agent loop (server JSON protocol + local tools)
+   *  Agent / chat turn: streaming (agent_stream · chat_stream) with
+   *  fallback to the classic JSON actions (agent · chat), local tools,
+   *  conversations, regenerate / edit, and real cancellation.
    * ================================================================ */
-  function sessionId() {
-    let s = localStorage.getItem('kaixi.session');
-    if (!s) {
-      s = 'app_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
-      localStorage.setItem('kaixi.session', s);
-    }
-    return s;
+  function newSessionId() {
+    return 'app_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
   }
-  function resetSession() { localStorage.removeItem('kaixi.session'); }
+  /* kept for API compatibility (v2 stored one session for every message) */
+  function resetSession() { try { localStorage.removeItem('kaixi.session'); } catch (_) { /* ignore */ } }
 
   function clip(v) {
     let s;
@@ -247,58 +245,180 @@
     }
   }
 
+  const streamWanted = () => (!window.Prefs || Prefs.get().stream !== false) && Net.canStream();
+  const cancelledError = () => Object.assign(new Error('متوقف شد'), { cancelled: true, __net: true });
+
   /**
-   * Sends a message through action=agent and drives the local-tool round trips
-   * (action=agent_step) until a final reply arrives.
-   * holder = assistant message element (from renderMsg); run = {cancelled} set by the stop button.
+   * Runs one streaming request and dispatches its SSE events.
+   * Returns {done, pending, error, events}.
    */
-  async function send(text, holder, run) {
-    run = run || { cancelled: false };
-    const atts = pending.slice();
-    pending = [];
-    renderChips();
+  async function streamOnce(action, body, ctx) {
+    const out = { done: null, pending: null, error: null, events: 0 };
+    const id = ctx.run.id();
+    try {
+      await Net.stream(action, body, {
+        id,
+        onEvent: (ev) => {
+          out.events++;
+          if (ctx.run.cancelled) return;
+          handleEvent(ev, ctx, out);
+        },
+      });
+    } finally {
+      ctx.run.release(id);
+    }
+    return out;
+  }
+
+  function handleEvent(ev, ctx, out) {
+    const h = ctx.holder;
+    switch (ev.type) {
+      case 'conversation': if (ctx.onMeta) ctx.onMeta({ conversation: ev.conversation }); break;
+      case 'user_message': if (ctx.onMeta) ctx.onMeta({ user_message: ev.message }); break;
+      case 'status': {
+        const li = Chat.addStep(h, { name: ev.tool, running: true, summary: 'در حال اجرا…' });
+        (ctx.running[ev.tool] = ctx.running[ev.tool] || []).push(li);
+        setBusy(true, `در حال اجرای «${TOOL_LABEL[ev.tool] || ev.tool}»…`);
+        break;
+      }
+      case 'step': {
+        const t = ev.step || {};
+        const list = ctx.running[t.name];
+        if (list && list.length) Chat.removeStep(list.shift());
+        Chat.addStep(h, t);
+        ctx.shown++;
+        setBusy(true, 'در حال فکر کردن…');
+        break;
+      }
+      case 'delta':
+        if (!ctx.streamedOnce) { ctx.streamedOnce = true; setBusy(true, 'در حال نوشتن…'); }
+        Chat.streamDelta(h, ev.text);
+        break;
+      case 'reset': Chat.streamReset(h); break;
+      case 'pending': out.pending = ev; break;
+      case 'done': out.done = ev; break;
+      case 'title': if (ctx.onMeta) ctx.onMeta({ title: ev.title, conversation_id: ev.conversation_id }); break;
+      case 'final': if (ctx.onMeta && ev.conversation) ctx.onMeta({ conversation: ev.conversation }); break;
+      case 'error': out.error = ev; break;
+      default: break;
+    }
+  }
+
+  /** Runs the local tools of a pending agent response (with confirmations). */
+  async function runPending(pend, ctx) {
+    const results = [];
+    for (const c of pend.local_calls || []) {
+      if (ctx.run.cancelled) throw cancelledError();
+      const li = Chat.addStep(ctx.holder, { name: c.name, running: true, summary: 'روی گوشی اجرا می‌شود…' });
+      setBusy(true, `در حال اجرای «${TOOL_LABEL[c.name] || c.name}» روی گوشی…`);
+      try {
+        results.push({ id: c.id, ok: true, value: clip(await runLocal(c)) });
+      } catch (e) {
+        results.push({ id: c.id, ok: false, error: errMsg(e) });
+      }
+      Chat.removeStep(li); /* the server trace reports the real outcome */
+    }
+    if (ctx.run.cancelled) throw cancelledError();
+    return results;
+  }
+
+  /**
+   * One chat turn.
+   * opts: {text, holder, run, conversationId, mode:'agent'|'chat', regenerate, editMessageId, onMeta}
+   * Resolves with the final server result ({reply, trace, user_message, assistant_message, ...}).
+   */
+  async function send(opts) {
+    if (typeof opts === 'string') opts = { text: opts, holder: arguments[1], run: arguments[2] }; /* v2 signature */
+    const { holder, run } = opts;
+    const text = opts.text || '';
+    const atts = opts.regenerate || opts.editMessageId ? [] : pending.slice();
+    if (!opts.regenerate && !opts.editMessageId) { pending = []; renderChips(); }
     atts.forEach((f) => fileCache.set(f.name, f));
-    const sid = sessionId();
-    let shown = 0;
+    const sid = newSessionId();
+    run.sessionId = sid;
+
+    await Net.probe(); /* cached; re-probes when the boot probe ran offline */
+    const convMode = Net.has('conversations');
+    const mode = opts.mode === 'chat' && !atts.length ? 'chat' : 'agent';
+    const body = { text, session_id: sid };
+    if (atts.length) body.attachments = atts.map((f) => ({ name: f.name, mime: f.mime, size: f.size, content_b64: f.content_b64 }));
+    if (convMode) {
+      if (opts.conversationId) body.conversation_id = opts.conversationId;
+      else body.new_conversation = true;
+      if (opts.regenerate) body.regenerate = true;
+      if (opts.editMessageId) body.edit_message_id = opts.editMessageId;
+    }
+    const ctx = { holder, run, onMeta: opts.onMeta, running: {}, shown: 0, streamedOnce: false };
     const showTrace = (trace) => {
-      if (run.cancelled) return;
-      (trace || []).slice(shown).forEach((t) => Chat.addStep(holder, t));
-      shown = (trace || []).length;
+      (trace || []).slice(ctx.shown).forEach((t) => Chat.addStep(holder, t));
+      ctx.shown = Math.max(ctx.shown, (trace || []).length);
+    };
+    const meta = (r) => {
+      if (!ctx.onMeta || !r) return;
+      if (r.conversation) ctx.onMeta({ conversation: r.conversation });
+      else if (r.conversation_id) ctx.onMeta({ conversation: { id: r.conversation_id } });
+      if (r.user_message) ctx.onMeta({ user_message: r.user_message });
     };
 
-    let r = await call('agent', 'POST', {
-      text,
-      session_id: sid,
-      attachments: atts.map((f) => ({ name: f.name, mime: f.mime, size: f.size, content_b64: f.content_b64 })),
-    });
-    if (run.cancelled) return null;
-    if (r.ok === false) throw new Error(r.error || 'خطا');
-    showTrace(r.trace);
+    let useStream = streamWanted() && Net.has(mode === 'chat' ? 'stream' : 'agent_stream');
+    let r = null;
 
-    let guard = 0;
-    while (r.pending && guard++ < 8) {
-      const results = [];
-      for (const c of r.local_calls || []) {
-        if (run.cancelled) return null;
-        const li = Chat.addStep(holder, { name: c.name, running: true, summary: 'روی گوشی اجرا می‌شود…' });
-        Chat.setStatus(holder, `در حال اجرای «${TOOL_LABEL[c.name] || c.name}» روی گوشی…`);
-        try {
-          results.push({ id: c.id, ok: true, value: clip(await runLocal(c)) });
-        } catch (e) {
-          results.push({ id: c.id, ok: false, error: errMsg(e) });
-        }
-        Chat.removeStep(li); /* the server trace reports the real outcome */
+    /* ---- first request ---- */
+    if (useStream) {
+      try {
+        const out = await streamOnce(mode === 'chat' ? 'chat_stream' : 'agent_stream', body, ctx);
+        if (run.cancelled) throw cancelledError();
+        if (out.error) throw Object.assign(new Error(out.error.error || 'خطا'), { __net: true, status: out.error.status });
+        r = out.done || out.pending;
+        if (!r) throw Object.assign(new Error('پاسخ کامل از سرور نرسید'), { __net: true, incomplete: true, events: out.events });
+      } catch (e) {
+        if (run.cancelled || e.cancelled) throw cancelledError();
+        /* Streaming unavailable (old server / no Channel) and nothing happened yet -> classic request. */
+        if ((e.noStream || e.unknownAction || (e.status === 404 && !e.events)) && !e.events) useStream = false;
+        else throw e;
       }
-      if (run.cancelled) return null;
-      Chat.setTyping(holder);
-      r = await call('agent_step', 'POST', { session_id: r.session_id || sid, results });
-      if (run.cancelled) return null;
+    }
+    if (!useStream && !r) {
+      const id = run.id();
+      try {
+        r = await call(mode === 'chat' ? 'chat' : 'agent', 'POST', body, { id });
+      } finally { run.release(id); }
+      if (run.cancelled) throw cancelledError();
       if (r.ok === false) throw new Error(r.error || 'خطا');
+      meta(r);
       showTrace(r.trace);
     }
 
+    /* ---- local tool round trips ---- */
+    let guard = 0;
+    while (r && r.pending && guard++ < 8) {
+      meta(r);
+      if (!useStream) showTrace(r.trace);
+      const results = await runPending(r, ctx);
+      Chat.setTyping(holder);
+      setBusy(true, 'در حال فکر کردن…');
+      const stepBody = { session_id: r.session_id || sid, results };
+      if (useStream) {
+        const out = await streamOnce('agent_step_stream', stepBody, ctx);
+        if (run.cancelled) throw cancelledError();
+        if (out.error) throw Object.assign(new Error(out.error.error || 'خطا'), { __net: true });
+        r = out.done || out.pending;
+        if (!r) throw Object.assign(new Error('پاسخ کامل از سرور نرسید'), { __net: true });
+      } else {
+        const id = run.id();
+        try { r = await call('agent_step', 'POST', stepBody, { id }); } finally { run.release(id); }
+        if (run.cancelled) throw cancelledError();
+        if (r.ok === false) throw new Error(r.error || 'خطا');
+        showTrace(r.trace);
+      }
+    }
+
+    /* ---- final answer ---- */
+    if (!useStream) showTrace(r.trace);
+    meta(r);
     Chat.finishSteps(holder);
-    await Chat.setReply(holder, r.reply || '…');
+    if (r.stopped) holder.classList.add('was-stopped');
+    await Chat.streamEnd(holder, r.reply || '…');
     if (r.files && r.files.length) {
       r.files.forEach((f) => { if (f && f.name && f.content_b64) fileCache.set(f.name, f); });
       decorate(holder, r.files);

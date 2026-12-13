@@ -1,23 +1,23 @@
-/* Kaixi v3 — app shell, UI kit, chat, and the management screens.
- * Plain JS, no framework, no build step. Loaded before agent.js.
- * Globals intentionally shared with agent.js: g, call, toast, errMsg, fa, esc, icon,
- * messagesEl, renderMsg, UI, Chat, TOOL_LABEL, TOOL_ICON. */
+/* Kaixi v3 — app shell, UI kit, chat rendering, and the management screens.
+ * Plain JS, no framework, no build step. Loaded after net.js, before agent.js / convo.js / fx.js.
+ * Globals intentionally shared with the other files: g, call, toast, errMsg, fa, esc, icon,
+ * messagesEl, renderMsg, UI, Chat, TOOL_LABEL, TOOL_ICON, beginRun, endRun, setBusy,
+ * switchTab, syncThemeUI, chatInput, loadHistory, clearMessages, updateEmpty. */
 const g = window.__TAURI__;
 
 /* =====================================================================
  *  Core helpers
  * ===================================================================== */
-/** Single API gateway: {BASE}/api/app?action=<action> through the Rust `api` command (adds X-App-Token). */
-async function call(action, method = 'GET', body = null) {
-  const raw = await g.core.invoke('api', {
-    action,
-    method,
-    body: body ? JSON.stringify(body) : null,
-  });
-  try { return JSON.parse(raw); } catch { return { ok: true, raw }; }
+/** Single API gateway: {BASE}/api/app?action=<action> through the Rust `api` command (adds X-App-Token).
+ *  opts: {id} makes it cancellable (Stop), {query} adds URL parameters for GET actions. */
+function call(action, method = 'GET', body = null, opts = {}) {
+  return Net.call(action, method, body, opts);
 }
 
-function errMsg(e) { return String((e && e.message) || e || 'خطای ناشناخته').replace(/^.*?(".*?").*$/, '$1').slice(0, 180); }
+function errMsg(e) {
+  if (e && e.__net) return String(e.message || 'خطا').slice(0, 220);
+  return String((e && e.message) || e || 'خطای ناشناخته').replace(/^.*?(".*?").*$/, '$1').slice(0, 180);
+}
 function fa(n) { return String(n).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d]); }
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -36,6 +36,8 @@ function toast(msg, type = '') {
   const t = $('toast');
   const ic = type === 'ok' ? 'check' : type === 'error' ? 'alert' : 'info';
   t.innerHTML = `<span class="tic">${icon(ic, 14)}</span><span>${esc(msg)}</span>`;
+  t.className = type || 'info';
+  void t.offsetWidth; /* restart the spring animation when toasts follow each other */
   t.className = 'show ' + (type || 'info');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.className = type || 'info'), 2800);
@@ -113,7 +115,8 @@ const UI = (function () {
     onClose = opts.onClose || null;
     card.querySelectorAll('[data-x]').forEach((b) => b.addEventListener('click', () => close(false)));
     requestAnimationFrame(() => {
-      const f = card.querySelector('[autofocus], input, textarea, [data-ok], button');
+      /* phones: do not pop the keyboard unless the field asks for it */
+      const f = card.querySelector('[autofocus]') || (isWide() ? card.querySelector('input, textarea') : null) || card.querySelector('[data-ok], button');
       if (f) try { f.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
     });
     return card;
@@ -230,8 +233,11 @@ const TAB_LOADERS = {
 const SECONDARY = ['memory', 'skills', 'providers', 'settings'];
 let currentTab = 'chat';
 
+const TAB_ORDER = ['chat', 'workspace', 'tasks', 'tools', 'memory', 'skills', 'providers', 'settings'];
 function switchTab(tab) {
   if (!$('screen-' + tab)) return;
+  const dir = TAB_ORDER.indexOf(tab) >= TAB_ORDER.indexOf(currentTab) ? 'fwd' : 'back';
+  document.documentElement.dataset.tabDir = dir;
   currentTab = tab;
   document.querySelectorAll('.ni[data-tab]').forEach((x) => {
     const on = x.dataset.tab === tab;
@@ -393,7 +399,45 @@ function splitAttachTags(content) {
 }
 const isImageUrl = (s) => /^(https?:\/\/\S+\.(png|jpe?g|gif|webp)(\?\S*)?|data:image\/[\w+.-]+;base64,[\w+/=]+)$/i.test(String(s).trim());
 
-/** Render a message. role: 'user' | 'bot'. Returns the .msg element (its .bub is the content node). */
+/** Message action buttons. Buttons marked data-need-id only work for server-saved messages. */
+function msgActions(role) {
+  if (role === 'user') {
+    return `<button type="button" class="mact" data-copymsg aria-label="کپی پیام">${icon('copy', 15)}</button>
+      <button type="button" class="mact" data-act="edit" data-need-id aria-label="ویرایش و ارسال دوباره">${icon('edit', 15)}</button>
+      <button type="button" class="mact" data-act="delete" data-need-id aria-label="حذف پیام">${icon('trash', 15)}</button>`;
+  }
+  return `<button type="button" class="mact" data-copymsg aria-label="کپی پیام">${icon('copy', 15)}</button>
+    <button type="button" class="mact regen" data-act="regenerate" data-need-id aria-label="تولید دوبارهٔ پاسخ">${icon('refresh', 15)}</button>
+    <button type="button" class="mact fb" data-act="like" data-need-id aria-label="پاسخ خوب بود" aria-pressed="false">${icon('thumb-up', 15)}</button>
+    <button type="button" class="mact fb" data-act="dislike" data-need-id aria-label="پاسخ خوب نبود" aria-pressed="false">${icon('thumb-down', 15)}</button>
+    <button type="button" class="mact" data-act="delete" data-need-id aria-label="حذف پیام">${icon('trash', 15)}</button>`;
+}
+function fmtTime(iso) {
+  const d = iso ? new Date(iso) : new Date();
+  if (isNaN(d)) return nowTime();
+  return fa(String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'));
+}
+/** Attaches server identity (id, feedback, meta flags) to a rendered message. */
+function bindMsg(el, m) {
+  if (!el || !m) return el;
+  if (m.id != null) el.dataset.id = String(m.id);
+  const fb = Number(m.feedback || 0);
+  el.querySelectorAll('.mact.fb').forEach((b) => {
+    const on = (b.dataset.act === 'like' && fb === 1) || (b.dataset.act === 'dislike' && fb === -1);
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  if (m.meta && m.meta.edited) el.classList.add('edited');
+  if (m.created_at) { const ts = el.querySelector('.ts'); if (ts) ts.textContent = fmtTime(m.created_at); }
+  return el;
+}
+function markLastBot() {
+  const all = messagesEl.querySelectorAll('.msg.in');
+  all.forEach((x, i) => x.classList.toggle('last-bot', i === all.length - 1));
+}
+
+/** Render a message. role: 'user' | 'bot'. Returns the .msg element (its .bub is the content node).
+ *  opts: {typing, instant, scroll, id, meta, feedback, created_at, stagger} */
 function renderMsg(role, content, opts = {}) {
   ensureDay();
   let attNames = [];
@@ -405,24 +449,36 @@ function renderMsg(role, content, opts = {}) {
   bub.className = 'bub';
   d.appendChild(bub);
 
-  if (role === 'user') bub.textContent = content || '📎';
+  const meta0 = opts.meta || {};
+  if (role === 'user') { bub.textContent = content || '📎'; bub.dataset.raw = content || ''; }
   else if (opts.typing) setTyping(d);
+  else if (meta0.image_file_id || meta0.image_url) setImageRef(d, meta0, content);
   else if (/^✅\s*نتیجهٔ ابزار/.test(content)) { bub.remove(); addStep(d, parseToolResult(content)); finishSteps(d, false); }
   else if (isImageUrl(content)) setImage(d, content.trim(), '');
   else setReply(d, content, { instant: true });
+  if (role !== 'user' && Array.isArray(meta0.trace) && meta0.trace.length) {
+    meta0.trace.forEach((t) => addStep(d, t));
+    finishSteps(d, true);
+  }
+  if (meta0.stopped) d.classList.add('was-stopped');
 
   const meta = document.createElement('div');
   meta.className = 'meta';
   meta.innerHTML = role === 'user'
-    ? `<span class="ts">${nowTime()}</span><span class="tick">${icon('check', 13)}</span>`
-    : `<span class="ts">${nowTime()}</span><button type="button" class="mact" data-copymsg aria-label="کپی پیام">${icon('copy', 15)}</button>`;
+    ? `<span class="ts">${fmtTime(opts.created_at)}</span><span class="tick">${icon('check', 13)}</span><span class="edited-tag">ویرایش‌شده</span><span class="macts">${msgActions('user')}</span>`
+    : `<span class="ts">${fmtTime(opts.created_at)}</span>${meta0.stopped ? `<span class="stop-tag">${icon('stop', 11)} متوقف شد</span>` : ''}<span class="macts">${msgActions('bot')}</span>`;
   d.appendChild(meta);
+  if (opts.stagger != null) d.style.setProperty('--i', Math.min(opts.stagger, 12));
   messagesEl.appendChild(d);
+  bindMsg(d, { id: opts.id, feedback: opts.feedback, meta: meta0 });
   updateEmpty();
+  if (role === 'user' && Array.isArray(meta0.attachments) && meta0.attachments.length) attNames = meta0.attachments.map((a) => ({ name: a.name, id: a.id }));
+  if (role !== 'user' && Array.isArray(meta0.files) && meta0.files.length) attNames = meta0.files;
   if (attNames.length) {
     if (window.KaixiAgent) KaixiAgent.decorate(d, attNames);
     else d.dataset.att = JSON.stringify(attNames); /* agent.js decorates on load */
   }
+  if (role !== 'user') markLastBot();
   if (opts.scroll !== false) scrollToBottom(!opts.instant);
   return d;
 }
@@ -434,7 +490,7 @@ function bubOf(holder) {
 function setTyping(holder) {
   const b = bubOf(holder);
   b.className = 'bub'; b.removeAttribute('data-raw');
-  b.innerHTML = '<span class="typing" aria-label="در حال نوشتن"><i></i><i></i><i></i></span>';
+  b.innerHTML = '<span class="typing" role="img" aria-label="در حال نوشتن"><i></i><i></i><i></i></span><span class="think-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>';
 }
 function setStatus(holder, text) {
   const b = bubOf(holder);
@@ -495,6 +551,78 @@ function setImage(holder, url, prompt) {
   b.querySelector('img').addEventListener('load', autoScroll);
 }
 
+/** Image stored on the server (ai_files) — skeleton first, then the real image. */
+const imageCache = new Map();
+function setImageRef(holder, meta, content) {
+  const b = bubOf(holder);
+  if (meta.image_url && !meta.image_file_id) { setImage(holder, meta.image_url, ''); return; }
+  const id = meta.image_file_id;
+  if (imageCache.has(id)) { setImage(holder, imageCache.get(id), content || ''); return; }
+  b.className = 'bub img-bub';
+  b.innerHTML = `<div class="imgsk sk"><div>${icon('photo', 28)}<span>در حال بارگذاری تصویر…</span></div></div>`;
+  call('file_get', 'POST', { id }).then((r) => {
+    const url = r && r.file && r.file.content;
+    if (!url) throw new Error('تصویر پیدا نشد');
+    imageCache.set(id, url);
+    setImage(holder, url, content || '');
+  }).catch((e) => setError(holder, errMsg(e)));
+}
+
+/* ---- live streaming of the assistant reply ---- */
+function streamState(holder) {
+  if (!holder._stream) holder._stream = { text: '', raf: 0, last: 0 };
+  return holder._stream;
+}
+function streamPaint(holder) {
+  const st = holder._stream;
+  if (!st) return; /* streaming already ended (final text rendered) */
+  st.raf = 0;
+  st.last = performance.now();
+  const b = bubOf(holder);
+  let part = st.text;
+  if ((part.match(/```/g) || []).length % 2) part += '\n```';
+  b.innerHTML = md(part);
+  autoScroll();
+}
+function streamDelta(holder, text) {
+  if (!text) return;
+  const st = streamState(holder);
+  const b = bubOf(holder);
+  if (!b.classList.contains('streaming')) {
+    b.className = 'bub md streaming caret';
+    holder.classList.add('is-streaming');
+    document.documentElement.classList.add('streaming');
+  }
+  st.text += text;
+  b.dataset.raw = st.text;
+  /* paint at most every ~45ms to stay smooth on long answers */
+  if (!st.raf) {
+    const wait = Math.max(0, 45 - (performance.now() - st.last));
+    st.raf = setTimeout(() => requestAnimationFrame(() => streamPaint(holder)), wait);
+  }
+}
+function streamReset(holder) {
+  const st = streamState(holder);
+  clearTimeout(st.raf); st.raf = 0;
+  st.text = '';
+  const b = bubOf(holder);
+  b.dataset.raw = '';
+  if (b.classList.contains('streaming')) { b.className = 'bub'; setTyping(holder); }
+}
+function streamedText(holder) { return holder && holder._stream ? holder._stream.text : ''; }
+/** Ends streaming: renders the authoritative final text (no typewriter when already streamed). */
+function streamEnd(holder, finalText) {
+  const st = streamState(holder);
+  clearTimeout(st.raf); st.raf = 0;
+  holder.classList.remove('is-streaming');
+  document.documentElement.classList.remove('streaming');
+  const had = !!st.text;
+  holder._stream = null;
+  if (finalText == null) finalText = st.text;
+  if (had) { setReply(holder, finalText, { instant: true }); return Promise.resolve(); }
+  return setReply(holder, finalText);
+}
+
 /* ---- agent steps timeline ---- */
 function stepsOf(holder) {
   let s = holder.querySelector('.steps');
@@ -543,16 +671,35 @@ function finishSteps(holder, collapse = true) {
   if (collapse) s.open = false;
 }
 
-const Chat = { setTyping, setStatus, setReply, setError, setImage, addStep, removeStep, finishSteps, autoScroll, scrollToBottom, md };
+const Chat = {
+  setTyping, setStatus, setReply, setError, setImage, setImageRef, addStep, removeStep, finishSteps, autoScroll, scrollToBottom, md,
+  streamDelta, streamReset, streamEnd, streamedText, bindMsg, markLastBot, imageCache,
+};
 
-function setBusy(v) {
+function setBusy(v, label) {
   busy = v;
   btnSend.classList.toggle('stop', v);
   btnSend.setAttribute('aria-label', v ? 'توقف' : 'ارسال');
+  btnSend.title = v ? 'توقف' : 'ارسال';
+  document.documentElement.classList.toggle('busy', v);
+  if (!v) document.documentElement.classList.remove('streaming');
   chatDot.className = 'dot ' + (v ? 'busy' : 'g');
-  chatSub.textContent = v ? 'در حال فکر کردن…' : chatSub.dataset.base || 'آنلاین · kaixi';
+  chatSub.textContent = v ? (label || 'در حال فکر کردن…') : chatSub.dataset.base || 'آنلاین · kaixi';
   updateSendState();
 }
+/** Starts a chat turn (Net.Run) — the Stop button cancels it. */
+function beginRun(holder, label) {
+  const run = new Net.Run();
+  run.holder = holder;
+  currentRun = run;
+  setBusy(true, label);
+  return run;
+}
+function endRun(run) {
+  if (currentRun === run) { currentRun = null; setBusy(false); }
+}
+function isCurrentRun(run) { return currentRun === run && !run.cancelled; }
+function currentRunActive() { return !!currentRun; }
 function updateSendState() {
   const has = chatInput.value.trim() || (window.KaixiAgent && KaixiAgent.hasPending());
   btnSend.disabled = !busy && !has;
@@ -575,17 +722,31 @@ function setImageMode(v) {
 }
 $('btn-image').addEventListener('click', () => { setImageMode(!imageMode); chatInput.focus(); });
 
+/** Real stop: cancels the in-flight HTTP/stream on the Rust side and the agent session on the server. */
 function stopRun() {
-  if (!currentRun) return;
-  currentRun.cancelled = true;
-  const h = currentRun.holder;
-  if (h) { const b = bubOf(h); b.className = 'bub stopped'; b.innerHTML = `${icon('stop', 14)} متوقف شد`; finishSteps(h); }
+  const run = currentRun;
+  if (!run) return;
   currentRun = null;
   setBusy(false);
+  const h = run.holder;
+  if (h) {
+    h.querySelectorAll('.st.run').forEach((li) => removeStep(li));
+    const partial = streamedText(h);
+    if (partial) {
+      streamEnd(h, partial);
+      h.classList.add('was-stopped');
+      const ts = h.querySelector('.meta .ts');
+      if (ts && !h.querySelector('.stop-tag')) ts.insertAdjacentHTML('afterend', `<span class="stop-tag">${icon('stop', 11)} متوقف شد</span>`);
+    } else if (!h.querySelector('.imgcard')) {
+      const b = bubOf(h); b.className = 'bub stopped'; b.innerHTML = `${icon('stop', 14)} متوقف شد`;
+    }
+    finishSteps(h);
+  }
   toast('متوقف شد', 'info');
+  run.cancel().finally(() => { if (window.Conv) Conv.afterStop(run); });
 }
 
-$('chat-form').addEventListener('submit', async (e) => {
+$('chat-form').addEventListener('submit', (e) => {
   e.preventDefault();
   if (busy) { stopRun(); return; }
   const text = chatInput.value.trim();
@@ -593,52 +754,12 @@ $('chat-form').addEventListener('submit', async (e) => {
   if (!text && !hasAtt) return;
   chatInput.value = '';
   autoGrow();
-  const run = { cancelled: false, holder: null };
-  currentRun = run;
-
-  if (imageMode && text) {
-    renderMsg('user', '🖼 ' + text);
-    const holder = renderMsg('bot', '', { typing: true });
-    run.holder = holder;
-    bubOf(holder).className = 'bub img-bub';
-    bubOf(holder).innerHTML = `<div class="imgsk sk"><div>${icon('photo', 28)}<span>در حال ساخت تصویر… (تا ۴۵ ثانیه)</span></div></div>`;
-    setBusy(true);
-    try {
-      const r = await call('image', 'POST', { prompt: text });
-      if (run.cancelled) return;
-      const url = r.image || r.imageUrl;
-      if (!url) throw new Error(r.error || 'پاسخ تصویر خالی بود');
-      setImage(holder, url, text);
-    } catch (err) { if (!run.cancelled) setError(holder, errMsg(err)); }
-    if (!run.cancelled) { currentRun = null; setBusy(false); }
-    return;
-  }
-
-  const userEl = renderMsg('user', text || '📎');
-  const holder = renderMsg('bot', '', { typing: true });
-  run.holder = holder;
-  setBusy(true);
-  try {
-    if (window.KaixiAgent) {
-      /* agent loop: action=agent (+ agent_step for on-device tools) */
-      const pendingFiles = KaixiAgent.pendingFiles();
-      if (pendingFiles.length) KaixiAgent.decorate(userEl, pendingFiles.map((f) => f.name));
-      await KaixiAgent.send(text, holder, run);
-    } else {
-      const r = await call('chat', 'POST', { text });
-      if (run.cancelled) return;
-      const reply = r.reply || JSON.stringify(r);
-      if (/^✅\s*نتیجهٔ ابزار/.test(reply)) { bubOf(holder).remove(); addStep(holder, parseToolResult(reply)); finishSteps(holder, false); }
-      else await setReply(holder, reply);
-    }
-  } catch (err) {
-    if (!run.cancelled) { setError(holder, errMsg(err)); finishSteps(holder); }
-  }
-  if (!run.cancelled) { currentRun = null; setBusy(false); if (isWide()) chatInput.focus({ preventScroll: true }); }
+  Conv.submit(text, { image: imageMode && !!text });
 });
 
 chatInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && window.matchMedia('(min-width: 600px)').matches) {
+  const sendOnEnter = !window.Prefs || Prefs.get().send_on_enter !== false;
+  if (sendOnEnter && e.key === 'Enter' && !e.shiftKey && !e.isComposing && window.matchMedia('(min-width: 600px)').matches) {
     e.preventDefault(); $('chat-form').requestSubmit();
   }
 });
@@ -653,44 +774,12 @@ document.querySelectorAll('#sugg .sg').forEach((s) => {
   });
 });
 
-/* history / clear */
-async function loadHistory(silent) {
-  try {
-    const r = await call('history');
-    const h = r.history || [];
-    clearMessages();
-    h.forEach((m) => renderMsg(m.role === 'user' ? 'user' : 'bot', m.content, { instant: true, scroll: false }));
-    scrollToBottom(false);
-    if (!silent) toast(h.length ? 'تاریخچه بارگذاری شد' : 'تاریخچه خالی است', h.length ? 'ok' : 'info');
-  } catch (e) { if (!silent) toast(errMsg(e), 'error'); }
-}
-async function clearChat() {
-  const ok = await UI.confirm('پاک کردن گفتگو؟', 'همهٔ پیام‌های این گفتگو و نشست ایجنت حذف می‌شود. این کار برگشت‌پذیر نیست.', 'پاک کن', true, 'trash');
-  if (!ok) return;
-  try {
-    await call('reset', 'POST', {});
-    if (window.KaixiAgent) KaixiAgent.resetSession();
-    clearMessages();
-    toast('گفتگو پاک شد', 'ok');
-  } catch (e) { toast(errMsg(e), 'error'); }
-}
-$('btn-history').addEventListener('click', () => {
-  const c = UI.open(`${UI.head('گفتگو', 'chat')}<div class="menu">
-    <button type="button" data-a="history"><span class="ric" style="--c:var(--info)">${icon('history', 20)}</span><span class="rt"><b>بارگذاری تاریخچه</b><span>پیام‌های ذخیره‌شده روی سرور</span></span></button>
-    <button type="button" data-a="theme"><span class="ric" style="--c:var(--primary)">${icon('moon', 20)}</span><span class="rt"><b>تغییر تم</b><span>تیره / روشن</span></span></button>
-    <button type="button" data-a="settings"><span class="ric" style="--c:var(--text-2)">${icon('settings', 20)}</span><span class="rt"><b>تنظیمات</b><span>تم، مدل و درباره</span></span></button>
-    <button type="button" data-a="clear" class="danger"><span class="ric" style="--c:var(--danger)">${icon('trash', 20)}</span><span class="rt"><b>پاک کردن گفتگو</b><span>با تأیید</span></span></button>
-  </div>`, { label: 'گزینه‌های گفتگو' });
-  c.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => {
-    const a = b.dataset.a;
-    UI.close(true);
-    if (a === 'history') loadHistory();
-    if (a === 'clear') setTimeout(clearChat, 220);
-    if (a === 'settings') switchTab('settings');
-    if (a === 'theme' && window.KaixiTheme) { KaixiTheme.set(KaixiTheme.resolved() === 'dark' ? 'light' : 'dark'); syncThemeUI(); }
-  }));
-});
-$('btn-newchat').addEventListener('click', clearChat);
+/* history / clear — conversation-aware (convo.js); legacy servers keep the single history */
+function loadHistory(silent) { return Conv.reload(silent); }
+function clearChat() { return Conv.clearCurrent(); }
+$('btn-history').addEventListener('click', () => Conv.openMenu());
+$('btn-newchat').addEventListener('click', () => Conv.newChat());
+$('btn-convs').addEventListener('click', () => Conv.openList());
 
 /* =====================================================================
  *  Skeletons
@@ -775,8 +864,10 @@ async function loadMemory() {
     $('mem-user').value = r.user_profile || '';
     memCount('mem-memory', 'mem-memory-n', 'mem-memory-bar', 2200);
     memCount('mem-user', 'mem-user-n', 'mem-user-bar', 1375);
-    $('mem-memory-edit').textContent = 'آخرین ویرایش: —';
-    $('mem-user-edit').textContent = 'آخرین ویرایش: —';
+    const when = r.updated_at ? new Date(r.updated_at) : null;
+    const label = when && !isNaN(when) ? 'آخرین ویرایش: ' + when.toLocaleDateString('fa-IR', { month: 'short', day: 'numeric' }) + '، ' + fmtTime(r.updated_at) : 'آخرین ویرایش: —';
+    $('mem-memory-edit').textContent = label;
+    $('mem-user-edit').textContent = label;
   } catch (e) { toast(errMsg(e), 'error'); }
 }
 ['mem-memory', 'mem-user'].forEach((id, i) => {
@@ -1157,8 +1248,10 @@ function syncSettings() {
   $('set-prov-model').textContent = act ? (act.model || '—') + (act.vision ? ' · vision' : '') : 'پیش‌فرض سرور';
 }
 $('set-provider').addEventListener('click', () => switchTab('providers'));
-$('set-history').addEventListener('click', () => { switchTab('chat'); loadHistory(); });
+$('set-history').addEventListener('click', () => Conv.openList());
 $('set-clear').addEventListener('click', clearChat);
+$('set-export').addEventListener('click', () => Conv.exportChat());
+$('set-delete-all').addEventListener('click', () => Conv.deleteAll());
 $('set-onboarding').addEventListener('click', () => Onboarding.show());
 
 /* =====================================================================
@@ -1180,16 +1273,21 @@ const Onboarding = (function () {
   }
   function done() {
     try { localStorage.setItem('kaixi.onboarded', '1'); } catch (_) { /* ignore */ }
+    const nm = $('onb-name-in') ? $('onb-name-in').value.trim() : '';
+    if (nm && window.Prefs) Prefs.set({ name: nm });
     if (reduceMotion()) el.hidden = true;
     else { el.classList.add('closing'); setTimeout(() => { el.hidden = true; el.classList.remove('closing'); }, 300); }
     if (isWide()) setTimeout(() => chatInput.focus({ preventScroll: true }), 320);
   }
-  function show() { syncThemeUI(); go(0); el.hidden = false; el.focus({ preventScroll: true }); }
+  function show() {
+    syncThemeUI(); go(0); el.hidden = false; el.focus({ preventScroll: true });
+    if ($('onb-name-in') && window.Prefs) $('onb-name-in').value = Prefs.get().name || '';
+  }
   next.addEventListener('click', () => (i === N - 1 ? done() : go(i + 1)));
   $('onb-skip').addEventListener('click', done);
   /* swipe */
   let sx = null;
-  el.addEventListener('pointerdown', (e) => { sx = e.clientX; });
+  el.addEventListener('pointerdown', (e) => { sx = e.target.closest('input, .seg') ? null : e.clientX; });
   el.addEventListener('pointerup', (e) => {
     if (sx == null) return;
     const dx = e.clientX - sx; sx = null;
@@ -1206,17 +1304,18 @@ const Onboarding = (function () {
 /* =====================================================================
  *  Boot
  * ===================================================================== */
-(async function boot() {
+/* runs after every script (convo.js, fx.js) has loaded */
+document.addEventListener('DOMContentLoaded', async function boot() {
   syncThemeUI();
   autoGrow();
   updateEmpty();
   let seen = null;
   try { seen = localStorage.getItem('kaixi.onboarded'); } catch (_) { /* ignore */ }
   if (!seen) Onboarding.show();
-  try { await loadHistory(true); } catch (e) { /* offline — empty state stays */ }
+  try { await Conv.init(); } catch (e) { /* offline — empty state stays */ }
   try {
     const r = await call('providers');
     provs = r.providers || [];
     applyActiveProvider();
   } catch (e) { /* silent */ }
-})();
+});

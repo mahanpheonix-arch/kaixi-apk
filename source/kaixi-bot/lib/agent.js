@@ -7,6 +7,15 @@
 // Remote tools run here on the server; local tools (workspace/device) are
 // handed to the app, which runs them and posts results to action=agent_step.
 // Session state lives in ai_agent_sessions so the loop survives the round trip.
+//
+// v3 additions (all optional, old callers are unaffected):
+//  - hooks {onEvent, onDone, signal, stream}: live events for action=agent_stream
+//    (step / status / delta / reset / pending / title), token streaming of the
+//    final reply, and cancellation when the client disconnects.
+//  - conversation_id / regenerate / edit_message_id: messages are stored in
+//    ai_messages (multi-conversation) instead of the legacy ai_bot_history.
+//  - action=agent_cancel marks the session cancelled; the loop stops at the
+//    next step boundary.
 
 const cfg = require('./config');
 const db = require('./db');
@@ -16,6 +25,9 @@ const files = require('./files');
 const hermes = require('./hermes');
 const tasksMod = require('./tasks');
 const { parseAgentOutput } = require('./parse');
+const convos = require('./convos');
+const streamMod = require('./stream');
+const { PERSONAS } = require('./personas');
 
 const APP_CHAT = 8888888888;
 const MAX_STEPS = 6;
@@ -23,6 +35,36 @@ const TIME_BUDGET_MS = 240000; // stay below the 300s function limit
 const MEMORY_CAP = 2200;
 const PROFILE_CAP = 1375;
 const RESULT_CAP = 6000;
+const ATT_TEXT_CAP = 12000; // attachment text kept on the user message (regenerate/edit)
+
+/* ------------------------------------------------------------- events */
+
+function emit(hooks, obj) {
+  if (hooks && typeof hooks.onEvent === 'function') {
+    try {
+      hooks.onEvent(obj);
+    } catch (e) {
+      console.error('agent event:', e.message);
+    }
+  }
+}
+
+function pushTrace(trace, t, hooks) {
+  trace.push(t);
+  emit(hooks, { type: 'step', step: t, index: trace.length - 1 });
+}
+
+function aborted(hooks) {
+  return !!(hooks && hooks.signal && hooks.signal.aborted);
+}
+
+async function cancelledInDb(sessionId) {
+  try {
+    return await store.isCancelled(sessionId);
+  } catch (_) {
+    return false;
+  }
+}
 
 /* ------------------------------------------------------------------ tools */
 
@@ -155,6 +197,8 @@ async function buildSystem(state, skillStep) {
   } catch (e) {
     console.error('agent skills:', e.message);
   }
+
+  if (state.style) parts.push('## سبک پاسخ (تنظیمات کاربر)\n' + String(state.style).slice(0, 2000));
 
   parts.push(
     'زمان فعلی: ' + new Date().toLocaleString('fa-IR', { timeZone: 'Asia/Tehran' }) + ' (تهران).\n' +
@@ -410,29 +454,80 @@ async function autoMemory(userText, reply) {
   }
 }
 
+/* ---------------------------------------------------------- auto title */
+
+async function autoTitle(convId, userText, reply) {
+  const work = (async () => {
+    const out = await chainRaw([
+      {
+        role: 'system',
+        content:
+          'برای این گفتگو یک عنوان کوتاه فارسی (۲ تا ۶ کلمه) بنویس. فقط خود عنوان، بدون نقل‌قول، شماره یا توضیح.',
+      },
+      { role: 'user', content: `کاربر: ${String(userText).slice(0, 800)}\n\nدستیار: ${String(reply).slice(0, 800)}` },
+    ]);
+    const title = convos.cleanTitle(String(out || '').split('\n').find((l) => l.trim()) || '');
+    if (!title || title === convos.DEFAULT_TITLE || /^[{\[]/.test(title)) return null;
+    const row = await convos.updateConversation(convId, { title });
+    return row ? row.title : null;
+  })();
+  const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 15000));
+  try {
+    return await Promise.race([work, timeout]);
+  } catch (e) {
+    console.error('auto title failed:', e.message);
+    return null;
+  }
+}
+
+/** True when the conversation still carries the instant (first-message) title. */
+async function wantsTitle(state) {
+  if (!state.conversation_id || state.auto_title === false) return false;
+  try {
+    const c = await convos.getConversation(state.conversation_id);
+    if (!c) return false;
+    if ((c.message_count || 0) > 2) return false;
+    return c.title === convos.DEFAULT_TITLE || c.title === convos.titleFromText(state.user_text);
+  } catch (_) {
+    return false;
+  }
+}
+
 /* ---------------------------------------------------------- the loop */
 
-async function finish(state, trace, reply) {
+async function finish(state, trace, reply, hooks, extra = {}) {
   let finalReply = String(reply || '').trim() || '…';
-  if (state.vision_missing) {
+  if (state.vision_missing && !extra.stopped) {
     finalReply = 'پیوست تصویری دریافت شد ولی مدل فعلی تصویر نمی‌فهمد.\n\n' + finalReply;
   }
   state.done = true;
   state.pending = [];
   state.final_reply = finalReply;
 
-  try {
-    const userContent = (state.user_text + (state.tags ? '\n' + state.tags : '')).trim();
-    await db.addMessages(APP_CHAT, APP_CHAT, [
-      { role: 'user', content: userContent },
-      { role: 'assistant', content: finalReply },
-    ], 'agent');
-    await db.trimHistory(APP_CHAT, 40);
-  } catch (e) {
-    console.error('agent save history:', e.message);
+  let assistantMessage = null;
+  if (state.conversation_id) {
+    try {
+      const meta = { mode: 'agent' };
+      if (trace.length) meta.trace = trace;
+      if (state.saved && state.saved.length) meta.files = state.saved;
+      if (extra.stopped) meta.stopped = true;
+      const rows = await convos.addMessages(state.conversation_id, [{ role: 'assistant', content: finalReply, meta }]);
+      assistantMessage = rows[0] || null;
+    } catch (e) {
+      console.error('agent save conversation:', e.message);
+    }
+  } else {
+    try {
+      const userContent = (state.user_text + (state.tags ? '\n' + state.tags : '')).trim();
+      await db.addMessages(APP_CHAT, APP_CHAT, [
+        { role: 'user', content: userContent },
+        { role: 'assistant', content: finalReply },
+      ], 'agent');
+      await db.trimHistory(APP_CHAT, 40);
+    } catch (e) {
+      console.error('agent save history:', e.message);
+    }
   }
-
-  await autoMemory(state.user_text, finalReply);
 
   await store.saveSession(state.session_id, {
     state: slim(state),
@@ -440,7 +535,7 @@ async function finish(state, trace, reply) {
     skill_step: state.skill_step || 0,
   }).catch((e) => console.error('agent save session:', e.message));
 
-  return {
+  const out = {
     ok: true,
     reply: finalReply,
     session_id: state.session_id,
@@ -448,11 +543,49 @@ async function finish(state, trace, reply) {
     files: state.saved || [],
     notify: state.notify || [],
   };
+  if (extra.stopped) out.stopped = true;
+  if (state.conversation_id) {
+    out.conversation_id = state.conversation_id;
+    out.user_message = state.user_message || null;
+    out.assistant_message = assistantMessage;
+  }
+
+  // The client can render the answer now; the rest is housekeeping.
+  if (hooks && typeof hooks.onDone === 'function') {
+    try {
+      hooks.onDone(out);
+    } catch (e) {
+      console.error('agent onDone:', e.message);
+    }
+  }
+
+  if (!extra.stopped) {
+    const jobs = [autoMemory(state.user_text, finalReply)];
+    if (await wantsTitle(state)) {
+      jobs.push(
+        autoTitle(state.conversation_id, state.user_text, finalReply).then((title) => {
+          if (title) {
+            out.title = title;
+            emit(hooks, { type: 'title', conversation_id: state.conversation_id, title });
+          }
+        })
+      );
+    }
+    await Promise.all(jobs);
+  }
+  if (state.conversation_id) {
+    try {
+      out.conversation = await convos.getConversation(state.conversation_id);
+    } catch (_) { /* optional */ }
+  }
+  return out;
 }
 
 // Keep the stored state small (cap message sizes).
 function slim(state) {
   const s = { ...state };
+  delete s.partial;
+  delete s._streamed;
   s.messages = (state.messages || []).slice(-24).map((m) => {
     if (typeof m.content === 'string') return { role: m.role, content: m.content.slice(0, 16000) };
     return m;
@@ -460,9 +593,51 @@ function slim(state) {
   return s;
 }
 
-async function loop(state, trace, t0) {
+/** One model turn: streamed (hooks.stream) or classic. Returns the raw text. */
+async function modelTurn(msgs, wantVision, state, hooks) {
+  if (!hooks || !hooks.stream) return chainRaw(msgs, { vision: wantVision });
+  let ex = null;
+  const fresh = () => {
+    ex = new streamMod.ReplyExtractor((t) => {
+      state.partial = (state.partial || '') + t;
+      emit(hooks, { type: 'delta', text: t });
+    });
+  };
+  fresh();
+  state.partial = '';
+  try {
+    const out = await streamMod.streamChain({
+      messages: msgs,
+      temperature: 0.3,
+      maxTokens: 4096,
+      vision: wantVision,
+      signal: hooks.signal,
+      fetchImpl: hooks.fetchImpl,
+      onDelta: (d) => ex.push(d),
+      onReset: () => {
+        if (ex.emitted) emit(hooks, { type: 'reset' });
+        state.partial = '';
+        fresh();
+      },
+    });
+    state._streamed = ex.emitted;
+    return out.text;
+  } catch (e) {
+    if (ex && ex.emitted && !(e && e.aborted)) emit(hooks, { type: 'reset' });
+    throw e;
+  }
+}
+
+async function stopped(state, trace, hooks) {
+  const partial = String(state.partial || '').trim();
+  return finish(state, trace, partial ? partial + '\n\n⏹ (متوقف شد)' : '⏹ متوقف شد', hooks, { stopped: true });
+}
+
+async function loop(state, trace, t0, hooks) {
   while (state.steps < MAX_STEPS) {
     if (Date.now() - t0 > TIME_BUDGET_MS) break;
+    if (aborted(hooks)) return stopped(state, trace, hooks);
+    if (state.steps > 0 && (await cancelledInDb(state.session_id))) return stopped(state, trace, hooks);
 
     const system = await buildSystem(state, state.skill_step || 0);
     const wantVision = !!state.has_images && !state.vision_missing;
@@ -470,8 +645,9 @@ async function loop(state, trace, t0) {
 
     let raw;
     try {
-      raw = await chainRaw(msgs, { vision: wantVision });
+      raw = await modelTurn(msgs, wantVision, state, hooks);
     } catch (e) {
+      if ((e && e.aborted) || aborted(hooks)) return stopped(state, trace, hooks);
       if (wantVision) {
         // No vision provider (or all vision providers failed): continue
         // text-only and tell the user in the final reply.
@@ -485,7 +661,14 @@ async function loop(state, trace, t0) {
     if (state.skill) state.skill_step = Math.min((state.skill_step || 0) + 1, state.skill.steps.length - 1);
 
     const parsed = parseAgentOutput(raw);
-    if (parsed.type === 'reply') return finish(state, trace, parsed.reply);
+    if (parsed.type === 'reply') {
+      state.partial = '';
+      delete state._streamed;
+      return finish(state, trace, parsed.reply, hooks);
+    }
+    if (state._streamed) emit(hooks, { type: 'reset' }); // text preface before a tool call
+    state.partial = '';
+    delete state._streamed;
 
     const calls = parsed.tool_calls.slice(0, 6);
     state.messages.push({ role: 'assistant', content: JSON.stringify({ tool_calls: calls }) });
@@ -493,22 +676,24 @@ async function loop(state, trace, t0) {
     const remoteResults = [];
     const local = [];
     for (const c of calls) {
+      if (aborted(hooks)) return stopped(state, trace, hooks);
       if (isLocal(c.name)) {
         local.push(c);
         continue;
       }
       if (!isRemote(c.name)) {
         remoteResults.push({ id: c.id, name: c.name, ok: false, error: 'ابزار ناشناخته است' });
-        trace.push({ name: c.name, ok: false, summary: 'ابزار ناشناخته', step: state.steps });
+        pushTrace(trace, { name: c.name, ok: false, summary: 'ابزار ناشناخته', step: state.steps }, hooks);
         continue;
       }
+      emit(hooks, { type: 'status', tool: c.name, step: state.steps });
       try {
         const value = await runRemote(c, state);
         remoteResults.push({ id: c.id, name: c.name, ok: true, value });
-        trace.push({ name: c.name, ok: true, summary: summarize(value), step: state.steps });
+        pushTrace(trace, { name: c.name, ok: true, summary: summarize(value), step: state.steps }, hooks);
       } catch (e) {
         remoteResults.push({ id: c.id, name: c.name, ok: false, error: String(e.message || e) });
-        trace.push({ name: c.name, ok: false, summary: summarize(e.message || e), step: state.steps });
+        pushTrace(trace, { name: c.name, ok: false, summary: summarize(e.message || e), step: state.steps }, hooks);
       }
     }
 
@@ -520,7 +705,7 @@ async function loop(state, trace, t0) {
         trace,
         skill_step: state.skill_step || 0,
       });
-      return {
+      const out = {
         ok: true,
         reply: null,
         pending: true,
@@ -528,6 +713,11 @@ async function loop(state, trace, t0) {
         local_calls: local.map((c) => ({ id: c.id, name: c.name, args: c.args || {} })),
         trace,
       };
+      if (state.conversation_id) {
+        out.conversation_id = state.conversation_id;
+        out.user_message = state.user_message || null;
+      }
+      return out;
     }
 
     state.messages.push(resultsMessage(remoteResults));
@@ -542,7 +732,8 @@ async function loop(state, trace, t0) {
   return finish(
     state,
     trace,
-    `⚠️ به سقف ${String(MAX_STEPS).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d])} مرحلهٔ ایجنت رسیدم و کار کامل نشد. لطفاً درخواست را دقیق‌تر یا کوچک‌تر بفرست.` + tail
+    `⚠️ به سقف ${String(MAX_STEPS).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d])} مرحلهٔ ایجنت رسیدم و کار کامل نشد. لطفاً درخواست را دقیق‌تر یا کوچک‌تر بفرست.` + tail,
+    hooks
   );
 }
 
@@ -550,56 +741,152 @@ function newSessionId() {
   return 's_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
 }
 
-// action=agent
-async function runAgent(body) {
+/** Persona / custom system prompt from the app settings, as an extra style block. */
+async function styleFromSettings() {
+  try {
+    const s = await db.getSettings(APP_CHAT);
+    if (!s) return { style: '', autoTitle: true };
+    const prefs = s.app_prefs && typeof s.app_prefs === 'object' ? s.app_prefs : {};
+    let style = '';
+    if (s.system_prompt && String(s.system_prompt).trim()) style = String(s.system_prompt).trim();
+    else if (s.persona && s.persona !== 'default' && PERSONAS[s.persona]) style = PERSONAS[s.persona].sys;
+    return { style, autoTitle: prefs.auto_title !== false };
+  } catch (e) {
+    console.error('agent style:', e.message);
+    return { style: '', autoTitle: true };
+  }
+}
+
+/** Rebuilds the model-facing user message from a stored ai_messages row. */
+function userMsgFromStored(row) {
+  const meta = (row && row.meta) || {};
+  const text = String(row.content || '').replace(/\[پیوست:\s*[^\]]+\]/g, '').trim() || 'این پیوست‌ها را بررسی کن.';
+  const attText = meta.att_text ? String(meta.att_text) : '';
+  const imageIds = Array.isArray(meta.image_ids) ? meta.image_ids.filter(Boolean) : [];
+  const body = text + (attText ? '\n\n' + attText : '');
+  const attachments = Array.isArray(meta.attachments) ? meta.attachments : [];
+  if (imageIds.length) {
+    return {
+      text,
+      msg: { role: 'user', content: [{ type: 'text', text: body }, ...imageIds.map((id) => ({ type: 'image_ref', file_id: id }))] },
+      hasImages: true,
+      attachments,
+    };
+  }
+  return { text, msg: { role: 'user', content: body }, hasImages: false, attachments };
+}
+
+function httpError(msg, status) {
+  const e = new Error(msg);
+  e.status = status;
+  return e;
+}
+
+// action=agent (and agent_stream with hooks)
+async function runAgent(body, hooks) {
   const t0 = Date.now();
   const text = String(body.text || '').trim();
   const sessionId = String(body.session_id || '').trim().slice(0, 80) || newSessionId();
   const atts = Array.isArray(body.attachments) ? body.attachments : [];
-  if (!text && !atts.length) {
-    const e = new Error('متن خالی است');
-    e.status = 400;
-    throw e;
-  }
+  const convMode = !!(body.conversation_id || body.new_conversation || body.regenerate || body.edit_message_id);
+  if (!text && !atts.length && !body.regenerate) throw httpError('متن خالی است', 400);
 
-  const processed = await files.processAttachments(atts, sessionId);
-  const hasImages = processed.some((f) => f.kind === 'image');
+  const { style, autoTitle: autoTitlePref } = await styleFromSettings();
 
-  // Conversation history: prefer what the app sends, else the server copy.
+  let userMsg;
+  let userText;
+  let hasImages = false;
+  let processed = [];
   let history = [];
-  if (Array.isArray(body.history) && body.history.length) {
-    history = body.history
-      .filter((h) => h && (h.role === 'user' || h.role === 'assistant') && h.content)
-      .slice(-20)
-      .map((h) => ({ role: h.role, content: String(h.content).slice(0, 4000) }));
+  let conversation = null;
+  let userMessage = null;
+
+  if (body.regenerate || body.edit_message_id) {
+    /* ---- regenerate the last answer / edit a user message and re-run ---- */
+    if (!convos.isUuid(body.conversation_id)) throw httpError('conversation_id لازم است', 400);
+    conversation = await convos.getConversation(body.conversation_id);
+    if (!conversation) throw httpError('گفتگو پیدا نشد', 404);
+    let row;
+    if (body.edit_message_id) {
+      row = await convos.getMessage(body.edit_message_id);
+      if (!row || row.conversation_id !== conversation.id || row.role !== 'user') throw httpError('پیام برای ویرایش پیدا نشد', 404);
+      if (!text) throw httpError('متن خالی است', 400);
+      const tags = ((row.meta && row.meta.attachments) || []).map((a) => `[پیوست: ${a.name}]`).join(' ');
+      row = await convos.updateMessage(row.id, {
+        content: (text + (tags ? '\n' + tags : '')).trim(),
+        meta: { ...(row.meta || {}), edited: true },
+      });
+    } else {
+      row = await convos.lastUserMessage(conversation.id);
+      if (!row) throw httpError('پیامی برای تولید دوباره نیست', 409);
+    }
+    await convos.deleteAfter(conversation.id, row.id);
+    const rebuilt = userMsgFromStored(row);
+    userMsg = rebuilt.msg;
+    userText = rebuilt.text;
+    hasImages = rebuilt.hasImages;
+    processed = rebuilt.attachments;
+    userMessage = row;
+    history = await convos.historyFor(conversation.id, { beforeId: row.id });
   } else {
-    try {
-      history = ((await db.getHistory(APP_CHAT, 20)) || [])
-        .filter((h) => h.role === 'user' || h.role === 'assistant')
+    processed = await files.processAttachments(atts, sessionId);
+    hasImages = processed.some((f) => f.kind === 'image');
+    userText = text || 'این پیوست‌ها را بررسی کن.';
+    const attText = files.attachmentsPrompt(processed);
+    if (hasImages) {
+      const parts = [{ type: 'text', text: userText + (attText ? '\n\n' + attText : '') }];
+      processed
+        .filter((f) => f.kind === 'image' && f.id)
+        .forEach((f) => parts.push({ type: 'image_ref', file_id: f.id }));
+      userMsg = { role: 'user', content: parts };
+    } else {
+      userMsg = { role: 'user', content: userText + (attText ? '\n\n' + attText : '') };
+    }
+
+    if (convMode) {
+      conversation = await convos.ensureConversation(body.conversation_id, userText);
+      history = await convos.historyFor(conversation.id, { limit: 20 });
+      const tags = files.historyTags(processed);
+      const meta = {};
+      if (processed.length) {
+        meta.attachments = processed.map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, kind: f.kind }));
+        if (attText) meta.att_text = attText.slice(0, ATT_TEXT_CAP);
+        const imageIds = processed.filter((f) => f.kind === 'image' && f.id).map((f) => f.id);
+        if (imageIds.length) meta.image_ids = imageIds;
+      }
+      try {
+        const rows = await convos.addMessages(conversation.id, [
+          { role: 'user', content: (text + (tags ? '\n' + tags : '')).trim() || tags || '📎', meta },
+        ]);
+        userMessage = rows[0] || null;
+      } catch (e) {
+        console.error('agent save user message:', e.message);
+      }
+    } else if (Array.isArray(body.history) && body.history.length) {
+      // Conversation history: prefer what the app sends, else the server copy.
+      history = body.history
+        .filter((h) => h && (h.role === 'user' || h.role === 'assistant') && h.content)
+        .slice(-20)
         .map((h) => ({ role: h.role, content: String(h.content).slice(0, 4000) }));
-    } catch (e) {
-      console.error('agent history:', e.message);
+    } else {
+      try {
+        history = ((await db.getHistory(APP_CHAT, 20)) || [])
+          .filter((h) => h.role === 'user' || h.role === 'assistant')
+          .map((h) => ({ role: h.role, content: String(h.content).slice(0, 4000) }));
+      } catch (e) {
+        console.error('agent history:', e.message);
+      }
     }
   }
 
-  const userText = text || 'این پیوست‌ها را بررسی کن.';
-  const attText = files.attachmentsPrompt(processed);
-  let userMsg;
-  if (hasImages) {
-    const parts = [{ type: 'text', text: userText + (attText ? '\n\n' + attText : '') }];
-    processed
-      .filter((f) => f.kind === 'image' && f.id)
-      .forEach((f) => parts.push({ type: 'image_ref', file_id: f.id }));
-    userMsg = { role: 'user', content: parts };
-  } else {
-    userMsg = { role: 'user', content: userText + (attText ? '\n\n' + attText : '') };
-  }
+  if (conversation) emit(hooks, { type: 'conversation', conversation });
+  if (userMessage) emit(hooks, { type: 'user_message', message: userMessage });
 
   // Skill activation by name mention.
   let skill = null;
   try {
     const skills = (await db.listSkills()) || [];
-    const s = findSkillInText(skills, text);
+    const s = findSkillInText(skills, userText);
     if (s) skill = activateSkill(s);
   } catch (e) {
     console.error('agent skill detect:', e.message);
@@ -619,39 +906,40 @@ async function runAgent(body) {
     has_images: hasImages,
     vision_missing: hasImages ? !(await hasVisionProvider()) : false,
     attachments: processed.map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, kind: f.kind })),
+    style,
+    auto_title: autoTitlePref,
+    conversation_id: conversation ? conversation.id : null,
+    user_message: userMessage
+      ? { id: userMessage.id, content: userMessage.content, meta: userMessage.meta || {}, created_at: userMessage.created_at }
+      : null,
     done: false,
   };
   const trace = [];
   store.pruneSessions(7).catch(() => {});
-  const out = await loop(state, trace, t0);
+  const out = await loop(state, trace, t0, hooks);
   out.attachments = state.attachments;
   return out;
 }
 
-// action=agent_step
-async function agentStep(body) {
+// action=agent_step (and agent_step_stream with hooks)
+async function agentStep(body, hooks) {
   const t0 = Date.now();
   const sessionId = String(body.session_id || '').trim();
-  if (!sessionId) {
-    const e = new Error('session_id لازم است');
-    e.status = 400;
-    throw e;
-  }
+  if (!sessionId) throw httpError('session_id لازم است', 400);
   const row = await store.getSession(sessionId);
-  if (!row || !row.state) {
-    const e = new Error('جلسهٔ ایجنت پیدا نشد');
-    e.status = 404;
-    throw e;
-  }
+  if (!row || !row.state) throw httpError('جلسهٔ ایجنت پیدا نشد', 404);
   const state = row.state;
   const trace = Array.isArray(row.trace) ? row.trace : [];
   if (state.done || !Array.isArray(state.pending) || !state.pending.length) {
     if (state.done) {
       return { ok: true, reply: state.final_reply || '', session_id: sessionId, trace, files: state.saved || [], notify: [] };
     }
-    const e = new Error('این جلسه منتظر نتیجهٔ ابزار نیست');
-    e.status = 409;
-    throw e;
+    throw httpError('این جلسه منتظر نتیجهٔ ابزار نیست', 409);
+  }
+  if (row.cancelled || body.cancel) {
+    state.pending = [];
+    state.partial_results = [];
+    return stopped(state, trace, hooks);
   }
 
   const given = new Map();
@@ -664,13 +952,13 @@ async function agentStep(body) {
     const r = given.get(String(c.id));
     if (!r) {
       results.push({ id: c.id, name: c.name, ok: false, error: 'نتیجه‌ای از اپ نرسید' });
-      trace.push({ name: c.name, ok: false, summary: 'بدون نتیجه از اپ', step: state.steps });
+      pushTrace(trace, { name: c.name, ok: false, summary: 'بدون نتیجه از اپ', step: state.steps }, hooks);
     } else if (r.ok) {
       results.push({ id: c.id, name: c.name, ok: true, value: r.value });
-      trace.push({ name: c.name, ok: true, summary: summarize(r.value), step: state.steps });
+      pushTrace(trace, { name: c.name, ok: true, summary: summarize(r.value), step: state.steps }, hooks);
     } else {
       results.push({ id: c.id, name: c.name, ok: false, error: String(r.error || 'خطا') });
-      trace.push({ name: c.name, ok: false, summary: summarize(r.error || 'خطا'), step: state.steps });
+      pushTrace(trace, { name: c.name, ok: false, summary: summarize(r.error || 'خطا'), step: state.steps }, hooks);
     }
   }
   state.pending = [];
@@ -678,14 +966,25 @@ async function agentStep(body) {
   state.messages = Array.isArray(state.messages) ? state.messages : [];
   state.messages.push(resultsMessage(results));
   state.notify = [];
-  return loop(state, trace, t0);
+  return loop(state, trace, t0, hooks);
+}
+
+// action=agent_cancel
+async function cancelAgent(body) {
+  const sessionId = String((body && body.session_id) || '').trim();
+  if (!sessionId) throw httpError('session_id لازم است', 400);
+  await store.cancelSession(sessionId, true);
+  return { ok: true, session_id: sessionId, cancelled: true };
 }
 
 module.exports = {
   runAgent,
   agentStep,
+  cancelAgent,
   skillSteps,
   REMOTE_TOOLS,
   LOCAL_TOOLS,
   MAX_STEPS,
+  // exported for tests
+  userMsgFromStored,
 };
