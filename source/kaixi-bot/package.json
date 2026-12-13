@@ -1,9 +1,12 @@
 {
   "name": "kaixi-ai-bot",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Telegram AI chatbot (OpenAI-compatible API) deployed on Vercel",
+  "description": "Telegram AI chatbot + Kaixi app API (OpenAI-compatible providers) deployed on Vercel",
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "pdf-parse": "1.1.1"
   }
 }
