@@ -1,0 +1,244 @@
+<!doctype html>
+<html dir="rtl" lang="fa">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>دستیار کیکسی</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+
+<!-- ۱ · چت -->
+<section class="screen on" id="screen-chat">
+  <div class="hd chathd">
+    <div class="hdl">
+      <div class="av">ک<em></em></div>
+      <div>
+        <div class="ht">دستیار کیکسی</div>
+        <div class="hs"><span class="dot g"></span><span id="chat-sub">آنلاین · kaixi</span></div>
+      </div>
+    </div>
+    <div class="hdr"><div class="ib" id="btn-history" title="تاریخچه (نگه دار: پاک کردن)">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
+    </div></div>
+  </div>
+  <div class="body" id="messages">
+    <div class="day"><span>امروز</span></div>
+  </div>
+  <div class="sugg" id="sugg">
+    <span>فردا هوا چطوره؟</span>
+    <span>یادآور ساعت ۹ بذار</span>
+    <span>یه تصویر بساز</span>
+  </div>
+  <form class="inp" id="chat-form" autocomplete="off">
+    <button type="button" class="imgt" id="btn-image" title="حالت تصویر">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-9 9"/></svg>
+    </button>
+    <input class="field" id="chat-input" placeholder="پیام خود را بنویسید…">
+    <button type="submit" class="sendb" id="btn-send">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#04140E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5 21 3l-8.5 18-2-7.5z"/></svg>
+    </button>
+  </form>
+</section>
+
+<!-- ۲ · ابزارها -->
+<section class="screen" id="screen-tools">
+  <div class="hd">
+    <div class="hdl">
+      <div class="hic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0 5 5L21 13l-8 8-3.5-3.5 1-1L3 9l2-2 7.5 7.5 1-1z"/><path d="M14.7 6.3 17 4l3 3-2.3 2.3"/></svg></div>
+      <div><div class="ht">ابزارها</div><div class="hs">قابلیت‌هایی که دستیار می‌تواند صدا بزند</div></div>
+    </div>
+    <div class="hdr"><div class="ib" id="tools-refresh" title="تازه‌سازی">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+    </div></div>
+  </div>
+  <div class="body">
+    <div class="master">
+      <div class="mrow">
+        <div>
+          <div class="mt">وضعیت ابزارها</div>
+          <div class="ms"><span class="dot g" id="tools-dot"></span><span id="tools-count">…</span></div>
+        </div>
+        <button type="button" class="tg" id="tools-master"><i></i></button>
+      </div>
+      <div class="bar"><i id="tools-bar" style="width:0%"></i></div>
+      <div class="mnote">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+        دستیار فقط از ابزارهای فعال استفاده می‌کند.
+      </div>
+    </div>
+    <div class="sect">ابزارهای در دسترس</div>
+    <div class="list" id="tools-list"></div>
+  </div>
+</section>
+
+<!-- ۳ · حافظه -->
+<section class="screen" id="screen-memory">
+  <div class="hd">
+    <div class="hdl">
+      <div class="hic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg></div>
+      <div><div class="ht">حافظه</div><div class="hs">آنچه دستیار از تو به خاطر می‌سپارد</div></div>
+    </div>
+    <div class="hdr"><div class="ib" id="memory-reload" title="بازخوانی">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
+    </div></div>
+  </div>
+  <div class="body">
+    <div class="hint">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+      <span>این متن‌ها در ابتدای هر گفتگو به دستیار داده می‌شوند.</span>
+    </div>
+    <div class="fl">
+      <div class="flh"><b>حافظهٔ دستیار</b><span class="tag">MEMORY</span></div>
+      <textarea class="ta" id="mem-memory" spellcheck="false"></textarea>
+      <div class="cc"><span id="mem-memory-edit">آخرین ویرایش: —</span><span><b id="mem-memory-n">۰</b> / ۲۲۰۰ نویسه</span></div>
+      <div class="ccb"><i id="mem-memory-bar" style="width:0%"></i></div>
+    </div>
+    <div class="fl">
+      <div class="flh"><b>دربارهٔ من</b><span class="tag">USER</span></div>
+      <textarea class="ta" id="mem-user" spellcheck="false"></textarea>
+      <div class="cc"><span id="mem-user-edit">آخرین ویرایش: —</span><span><b id="mem-user-n">۰</b> / ۱۳۷۵ نویسه</span></div>
+      <div class="ccb"><i id="mem-user-bar" style="width:0%"></i></div>
+    </div>
+    <div class="btns">
+      <button type="button" class="pbtn" id="mem-save">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#04140E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg>
+        ذخیرهٔ تغییرات
+      </button>
+      <button type="button" class="gbtn" id="mem-reset">بازنشانی</button>
+    </div>
+  </div>
+</section>
+
+<!-- ۴ · مهارت‌ها -->
+<section class="screen" id="screen-skills">
+  <div class="hd">
+    <div class="hdl">
+      <div class="hic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 5.3L20 9l-4.4 3.8L17 18.5 12 15.5 7 18.5l1.4-5.7L4 9l5.8-.7z"/></svg></div>
+      <div><div class="ht">مهارت‌ها</div><div class="hs">دستورالعمل‌های آماده برای کارهای تکراری</div></div>
+    </div>
+    <div class="hdr"><div class="ib" id="skills-search" title="جستجو">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+    </div></div>
+  </div>
+  <div class="body">
+    <div class="seg" id="skills-seg">
+      <span class="on" data-f="all">همه (۰)</span>
+      <span data-f="on">فعال (۰)</span>
+      <span data-f="off">غیرفعال (۰)</span>
+    </div>
+    <div id="skills-list" style="display:flex;flex-direction:column;gap:12px"></div>
+  </div>
+  <button type="button" class="fab" id="skills-add" title="مهارت جدید">
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#04140E" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+</section>
+
+<!-- ۵ · AI Providers -->
+<section class="screen" id="screen-providers">
+  <div class="hd">
+    <div class="hdl">
+      <div class="hic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg></div>
+      <div><div class="ht">AI Providers</div><div class="hs">ترتیب تلاش مدل‌ها هنگام خطا</div></div>
+    </div>
+    <div class="hdr"><div class="ib" id="prov-refresh" title="تازه‌سازی">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
+    </div></div>
+  </div>
+  <div class="body">
+    <div class="active">
+      <div class="al">
+        <div class="aic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#04140E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></div>
+        <div><span class="muted sm">provider فعال</span><b><span id="active-name">—</span> <span class="mchip" dir="ltr" id="active-model">—</span></b></div>
+      </div>
+      <div class="stats">
+        <div><b id="st-lat">—</b><span>تأخیر</span></div>
+        <div><b id="st-ok">—</b><span>موفقیت</span></div>
+        <div><b id="st-backup">۰</b><span>پشتیبان</span></div>
+      </div>
+    </div>
+    <div class="sect sp"><span>زنجیرهٔ fallback</span><span class="muted sm">برای ترتیب، بکشید</span></div>
+    <div class="list" id="prov-list"></div>
+    <div class="sect">افزودن provider</div>
+    <form class="form" id="prov-form" autocomplete="off">
+      <div class="g2">
+        <div class="fin"><label>نام</label><div><input id="prov-name" placeholder="DeepSeek"></div></div>
+        <div class="fin"><label>مدل</label><div dir="ltr" class="ltr"><input id="prov-model" class="ltr" placeholder="deepseek-chat" dir="ltr"></div></div>
+      </div>
+      <div class="fin"><label>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
+        base_url</label><div dir="ltr" class="ltr"><input id="prov-base" class="ltr" placeholder="https://api.deepseek.com/v1" dir="ltr"></div></div>
+      <div class="fin"><label>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3"/></svg>
+        api key</label><div dir="ltr" class="ltr"><input id="prov-key" class="ltr pw" type="password" placeholder="sk-…" dir="ltr"></div></div>
+      <button type="submit" class="pbtn sm" id="prov-submit">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#04140E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+        <span id="prov-submit-t">افزودن provider</span>
+      </button>
+      <div class="form-row" id="prov-editrow" hidden>
+        <button type="button" id="prov-cancel">لغو ویرایش</button>
+        <button type="button" class="del" id="prov-del">حذف provider</button>
+      </div>
+    </form>
+  </div>
+</section>
+
+<!-- ۶ · تسک‌ها -->
+<section class="screen" id="screen-tasks">
+  <div class="hd">
+    <div class="hdl">
+      <div class="hic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg></div>
+      <div><div class="ht">تسک‌ها</div><div class="hs">کارهای زمان‌بندی‌شدهٔ خودکار</div></div>
+    </div>
+    <div class="hdr"><div class="ib" id="tasks-refresh" title="تازه‌سازی">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
+    </div></div>
+  </div>
+  <div class="body">
+    <div class="sum">
+      <div><b id="tk-on">۰</b><span>فعال</span></div>
+      <div><b id="tk-today">۰</b><span>اجرای امروز</span></div>
+      <div><b class="r" id="tk-err">۰</b><span>خطا</span></div>
+    </div>
+    <div class="sect">زمان‌بندی‌ها</div>
+    <div id="tasks-list" style="display:flex;flex-direction:column;gap:12px"></div>
+  </div>
+  <button type="button" class="fab" id="tasks-add" title="تسک جدید">
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#04140E" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+</section>
+
+<!-- nav مشترک -->
+<nav class="nav" id="nav">
+  <button type="button" class="ni on" data-tab="chat">
+    <div class="nip"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z"/></svg></div>
+    <span>چت</span>
+  </button>
+  <button type="button" class="ni" data-tab="tools">
+    <div class="nip"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0 5 5L21 13l-8 8-3.5-3.5 1-1L3 9l2-2 7.5 7.5 1-1z"/><path d="M14.7 6.3 17 4l3 3-2.3 2.3"/></svg></div>
+    <span>ابزارها</span>
+  </button>
+  <button type="button" class="ni" data-tab="memory">
+    <div class="nip"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg></div>
+    <span>حافظه</span>
+  </button>
+  <button type="button" class="ni" data-tab="skills">
+    <div class="nip"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 5.3L20 9l-4.4 3.8L17 18.5 12 15.5 7 18.5l1.4-5.7L4 9l5.8-.7z"/></svg></div>
+    <span>مهارت‌ها</span>
+  </button>
+  <button type="button" class="ni" data-tab="providers">
+    <div class="nip"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg></div>
+    <span>Providers</span>
+  </button>
+  <button type="button" class="ni" data-tab="tasks">
+    <div class="nip"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg></div>
+    <span>تسک‌ها</span>
+  </button>
+</nav>
+
+<div id="toast"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
